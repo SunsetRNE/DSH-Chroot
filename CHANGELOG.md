@@ -3,6 +3,11 @@
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
 
+
+## v1.0.6.3（未发布）
+
+- **PID 文件验身份：不再误判「已在跑」，也不再杀错进程（审计 #2）** —— `run/dsh.pid` 旁多落一份进程启动时刻（`dsh.pid.stamp`），`start` / `stop` / 失败回收都先核对它再动作。此前只做 `kill -0`：PID 被别的进程复用后，`start` 回 10「already running」（DSH 永不启动），`stop` 以 root 杀掉一个无关的进程组。旧版本起的实例没有 stamp，退回按 cmdline 认。
+
 ## v1.0.5.3（未发布）
 
 - **开机路径默认走 real 运行时（审计 #1）** —— `DSH_RUNTIME` 默认值由 `fake` 改成 `real`。此前开机钩子不传这个变量，开机后起的是测试缝里的 `sleep 600`，`status` 却报 running、`diag` 回 rc=0，README 写的「随开机自启」并不成立。现在不传 = 真容器；`fake` 只在测试里显式给，拼错的值直接报错不猜。

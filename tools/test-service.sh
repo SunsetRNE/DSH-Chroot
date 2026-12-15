@@ -118,12 +118,53 @@ run_has "status 报版本闸门 ok" 0 "ok (baked)" SVC_RUN status
 echo
 echo "== 3) 幂等矩阵（契约③）"
 run "start -> 0" 0 SVC_RUN start
+if [ -s "$T/run/dsh.pid.stamp" ] && [ "$(cat "$T/run/dsh.pid.stamp")" = "$(awk '{print $22}' "/proc/$(cat "$T/run/dsh.pid")/stat" 2>/dev/null)" ]; then
+    _ok "落盘的进程启动时刻与进程一致"
+else
+    _no "启动时刻 stamp" "$(cat "$T/run/dsh.pid.stamp" 2>/dev/null || echo 无)"
+fi
 run_has "start 第二次 -> 10" 10 "already running" SVC_RUN start
 run_has "status 报 running + node ok" 0 "node      : ok" SVC_RUN status
 run "stop -> 0" 0 SVC_RUN stop
+if [ ! -e "$T/run/dsh.pid" ] && [ ! -e "$T/run/dsh.pid.stamp" ]; then
+    _ok "stop 清掉 pid 与 stamp"
+else
+    _no "stop 清理" "$(ls "$T/run")"
+fi
 run_has "stop 第二次 -> 10" 10 "already stopped" SVC_RUN stop
 run "restart -> 0" 0 SVC_RUN restart
 run "restart 第二次 -> 0（幂等）" 0 SVC_RUN restart
+SVC_RUN stop >/dev/null 2>&1
+
+echo
+echo "== 3.5) PID 文件必须验身份：PID 被复用 / 跨重启残留时，不许误判、不许杀错 =="
+# 一个无关进程（自己的进程组）：把它的 pid 写进 dsh.pid，stamp 故意对不上
+setsid sleep 300 >/dev/null 2>&1 &
+_VICTIM=$!
+sleep 1
+printf '%s\n' "$_VICTIM" >"$T/run/dsh.pid"
+printf '1\n' >"$T/run/dsh.pid.stamp"
+run_has "PID 被复用：start 不该报 already running" 0 "started" SVC_RUN start
+if kill -0 "$_VICTIM" 2>/dev/null; then
+    _ok "start 没有碰无关进程"
+else
+    _no "start 杀了无关进程" "pid=$_VICTIM"
+fi
+SVC_RUN stop >/dev/null 2>&1
+# 再把 dsh.pid 换成那个无关进程，模拟「stop 时 PID 已被复用」
+printf '%s\n' "$_VICTIM" >"$T/run/dsh.pid"
+printf '1\n' >"$T/run/dsh.pid.stamp"
+SVC_RUN stop >/dev/null 2>&1
+if kill -0 "$_VICTIM" 2>/dev/null; then
+    _ok "stop 没有杀无关进程"
+else
+    _no "stop 杀了无关进程" "pid=$_VICTIM"
+fi
+kill "$_VICTIM" 2>/dev/null || true
+# 指向已死进程的旧记录（崩溃 / 重启后）：start 正常起
+printf '999999\n' >"$T/run/dsh.pid"
+printf '1\n' >"$T/run/dsh.pid.stamp"
+run "PID 文件指向已死进程：start -> 0" 0 SVC_RUN start
 SVC_RUN stop >/dev/null 2>&1
 
 echo

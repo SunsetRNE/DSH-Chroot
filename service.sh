@@ -43,6 +43,7 @@ RUN_DIR="$DSH_ROOT/run"
 LOG_DIR="$DSH_ROOT/log"
 ACTIVE_FILE="$DSH_ROOT/active"
 PID_FILE="$RUN_DIR/dsh.pid"
+PID_STAMP="$RUN_DIR/dsh.pid.stamp"     # 该 pid 的进程启动时刻（/proc/<pid>/stat 第 22 字段），用来验身份
 BOOT_FILE="$RUN_DIR/bootstrap.json"
 LOG_FILE="$LOG_DIR/service.log"
 NODE_DIR="$BASE_DIR/node"
@@ -70,7 +71,33 @@ log() {
 mark() { printf 'DSH_SERVICE_%s\n' "$*"; }
 
 pid_of() { cat "$PID_FILE" 2>/dev/null; }
-pid_alive() { _p=$(pid_of); [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; }
+
+# /proc/<pid>/stat 的第 22 个字段 = 进程启动时刻（clock ticks），跨 exec 不变。
+# 本壳起的进程 comm 里没有空格（sh / chroot / node / sleep），直接数字段即可。
+proc_starttime() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
+
+# 这个 pid 是不是本壳起的那个进程：启动时刻必须与落盘的一致。
+# run/dsh.pid 在 /data 上，进程崩了、手机重启了都还在；PID 被别的进程复用后
+# kill -0 会骗人 —— start 误判 already running（DSH 永不启动），
+# stop / rt_fail 还会以 root 杀掉一个无关的进程组。
+pid_ours() {
+    _p=$(pid_of)
+    [ -n "$_p" ] || return 1
+    case $_p in *[!0-9]*) return 1 ;; esac
+    _want=$(cat "$PID_STAMP" 2>/dev/null)
+    if [ -z "$_want" ]; then
+        # 旧版本起的实例没有 stamp：退回看 cmdline，只认「chroot 进我们的 rootfs 跑 dsh」和测试缝
+        _cmd=$(tr '\0' ' ' <"/proc/$_p/cmdline" 2>/dev/null)
+        case $_cmd in
+            *chroot*"$(rt_container_rootfs)"*|*"/opt/dsh/current/bin/dsh"*) return 0 ;;
+            *"sleep 600"*) [ "$DSH_RUNTIME" = "fake" ] && return 0 ;;
+        esac
+        return 1
+    fi
+    _now=$(proc_starttime "$_p")
+    [ -n "$_now" ] && [ "$_want" = "$_now" ]
+}
+pid_alive() { pid_ours; }
 
 active_layer() {
     [ -f "$ACTIVE_FILE" ] || return 1
@@ -306,12 +333,12 @@ rt_parse_token() { printf '%s' "$1" | sed -n 's#.*[?&]token=\([A-Za-z0-9._~-]*\)
 
 rt_fail() { # $1=原因
     _p=$(pid_of)
-    if [ -n "$_p" ]; then
+    if [ -n "$_p" ] && pid_ours; then
         kill -TERM "-$_p" 2>/dev/null || kill -TERM "$_p" 2>/dev/null || true
         sleep 1
         kill -KILL "-$_p" 2>/dev/null || kill -KILL "$_p" 2>/dev/null || true
     fi
-    rm -f "$PID_FILE" "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" 2>/dev/null || true
+    rm -f "$PID_FILE" "$PID_STAMP" "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" 2>/dev/null || true
     [ "$DSH_RUNTIME" = "real" ] && rt_mounts_down
     log "runtime: 起不来（$1）"
     return 1
@@ -344,8 +371,9 @@ rt_real_start() {
     : >"$_dshlog" 2>/dev/null || true
     chmod 600 "$_dshlog" 2>/dev/null || true
 
-    # pid 由子 shell 自己写（setsid 可能会 fork，$! 不一定等于 dsh 的 pid）
-    setsid sh -c 'printf "%s\n" "$$" >"$1"; shift; exec "$@"' sh "$PID_FILE" \
+    # pid 与启动时刻都由子 shell 自己写（setsid 可能会 fork，$! 不一定等于 dsh 的 pid）；
+    # 启动时刻在 exec 之前取，exec 之后 pid 与 starttime 都不变
+    setsid sh -c 'printf "%s\n" "$$" >"$1"; awk "{print \$22}" "/proc/$$/stat" >"$2"; shift 2; exec "$@"' sh "$PID_FILE" "$PID_STAMP" \
         chroot "$_r" /usr/bin/env -i \
         PATH="$RT_NODE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
         HOME=/root DSH_HOME="$RT_HOME_IN" TMPDIR=/tmp SHELL=/bin/bash LANG=C.UTF-8 TERM=xterm-256color \
@@ -389,6 +417,7 @@ runtime_start() {
             # 测试缝：不起容器，只占一个进程位
             setsid sleep 600 >/dev/null 2>&1 &
             echo $! >"$PID_FILE"
+            proc_starttime $! >"$PID_STAMP"
             return 0
             ;;
         *)
@@ -401,7 +430,8 @@ runtime_start() {
 
 runtime_stop() {
     _p=$(pid_of)
-    if [ -z "$_p" ]; then
+    if [ -z "$_p" ] || ! pid_ours; then
+        rm -f "$PID_FILE" "$PID_STAMP" 2>/dev/null || true
         [ "$DSH_RUNTIME" = "real" ] && rt_mounts_down
         return 10
     fi
@@ -415,7 +445,7 @@ runtime_stop() {
     done
     kill -0 "$_p" 2>/dev/null && { kill -KILL "-$_p" 2>/dev/null || kill -KILL "$_p" 2>/dev/null || true; sleep 1; }
     kill -0 "$_p" 2>/dev/null && return 20
-    rm -f "$PID_FILE" "$RUN_DIR/dsh.json" 2>/dev/null || true
+    rm -f "$PID_FILE" "$PID_STAMP" "$RUN_DIR/dsh.json" 2>/dev/null || true
     [ "$DSH_RUNTIME" = "real" ] && rt_mounts_down
     return 0
 }
@@ -442,7 +472,7 @@ do_stop() {
         log "fault injected: stop 失败"; mark "STOP failed"; return 20
     fi
     if ! pid_alive; then
-        rm -f "$PID_FILE" 2>/dev/null || true
+        rm -f "$PID_FILE" "$PID_STAMP" 2>/dev/null || true
         log "already stopped"; mark "STOP already-stopped"; return 10
     fi
     runtime_stop || { log "stop 失败：仍有活跃实例"; mark "STOP failed"; return 20; }
