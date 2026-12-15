@@ -186,6 +186,48 @@ sed -i 's/"layers":{/"guards":{"verify_layer_hashes":false},"layers":{/' "$CHAIN
 chain_run; chain_expect "guards.verify_layer_hashes=false -> 0" 0 "bootstrap 完成"
 
 echo
+echo "== 2.3) 版本号要拼进路径：带 / 的一律不认（审计 #16） =="
+# 把归档内 meta 与旁挂清单一起改成坏版本（② 对得上，放行到版本号校验这一步）
+chain_bad_ver() { # $1=kind(node|dsh) $2=坏版本
+    _bv=$2
+    _ct=$(mktemp -d); mkdir -p "$_ct/bin"; echo stub >"$_ct/bin/stub"
+    if [ "$1" = node ]; then
+        printf '{"schema":1,"layer":"node","created_at":1704067200,"version":"%s","pnpm":"11.28.5"}\n' "$_bv" >"$_ct/node.meta.json"
+        _tar="$CHAIN_T/inbox/node-24.19.0.tar.gz"; _j="$CHAIN_T/inbox/node.json"; _k='"version"'
+    else
+        printf '{"schema":1,"layer":"dsh","created_at":1704067200,"baked":"%s","distro":{"name":"ubuntu","release":"noble","version":"24.04","libc":"glibc"}}\n' "$_bv" >"$_ct/dsh.meta.json"
+        _tar="$CHAIN_T/inbox/dsh-0.2.0-rc.2.tar.gz"; _j="$CHAIN_T/inbox/dsh.json"; _k='"baked"'
+    fi
+    (cd "$_ct" && tar -czf "$_tar" .); rm -rf "$_ct"
+    sed -i "s#$_k:\"[^\"]*\"#$_k:\"$_bv\"#" "$_j"
+    sed -i "s#\"sha256\":\"[0-9a-f]*\"#\"sha256\":\"$(sha256sum "$_tar" | cut -d' ' -f1)\"#" "$_j"
+}
+chain_setup; chain_bad_ver dsh '0.2.0-rc.2/../../evil'; chain_run
+if [ "$_crc" -eq 30 ] && [ ! -e "$CHAIN_T/evil" ] && printf '%s' "$_co" | grep -q 'baked 不是合法版本号'; then
+    _ok "dsh.json 的 baked 带 ../ -> 30，DSH_ROOT 外面没多出东西"
+else
+    _no "baked 带 ../" "rc=$_crc；evil 存在=$([ -e "$CHAIN_T/evil" ] && echo yes || echo no)；$_co"
+fi
+rm -rf "$CHAIN_T" "$CHAIN_P" 2>/dev/null || true
+# 更坏的一种：旧层在的时候，promote_layer 会把 base/dsh-<前缀> 整个 mv 到 DSH_ROOT 外面去
+chain_setup; chain_run        # 先正常装上，base/dsh-0.2.0-rc.2 存在
+chain_bad_ver dsh '0.2.0-rc.2/../../evil'; chain_run
+if [ "$_crc" -eq 30 ] && [ -d "$CHAIN_T/base/dsh-0.2.0-rc.2" ] && [ ! -e "$CHAIN_T/evil.old" ] && [ ! -e "$CHAIN_T/evil" ]; then
+    _ok "旧层在 + baked 带 ../ -> 30，旧层原封不动、没被 mv 走"
+else
+    _no "旧层被 mv 走" "rc=$_crc；旧层在=$([ -d "$CHAIN_T/base/dsh-0.2.0-rc.2" ] && echo yes || echo no)；evil.old 存在=$([ -e "$CHAIN_T/evil.old" ] && echo yes || echo no)；$_co"
+fi
+rm -rf "$CHAIN_T" "$CHAIN_P" 2>/dev/null || true
+chain_setup; chain_bad_ver node 'x/y'; chain_run; chain_expect "node.json 的 version 带 / -> 30" 30 "version 不是合法版本号"
+chain_setup; chain_bad_ver dsh ''; chain_run; chain_expect "dsh.json 没有 baked -> 30（不再拿文件名猜）" 30 "baked 不是合法版本号"
+
+echo "== 2.4) active 指针里不是版本号：start 拒绝、status 说清楚 =="
+printf '../../etc\n' >"$T/active"
+run_has "active 指针带 ../ -> start 30" 30 "不是版本号" SVC_RUN start
+run_has "status 报 invalid（不是版本号）" 0 "invalid（不是版本号）" SVC_RUN status
+printf '%s\n' "0.2.0-rc.2" >"$T/active"      # 装回去，后面的小节还要用
+
+echo
 echo "== 2.5) 版本闸门：放一份 manifest（baked = 当前 active）"
 cat >"$T/manifest.json" <<EOF
 {"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2"}
@@ -387,10 +429,10 @@ else
     _ok "50 时没有起进程"
 fi
 
-# 10.3 .layer 里版本读不出 -> 50 invalid-installed
-mkdir -p "$T/base/dsh-broken"
-printf '{"layer":"dsh"}\n' >"$T/base/dsh-broken/.layer"
-printf '%s\n' "broken" >"$T/active"
+# 10.3 .layer 里版本读不出 -> 50 invalid-installed（层名得是合法版本号：指针内容会被校验）
+mkdir -p "$T/base/dsh-0.2.1-rc.9"
+printf '{"layer":"dsh"}\n' >"$T/base/dsh-0.2.1-rc.9/.layer"
+printf '%s\n' "0.2.1-rc.9" >"$T/active"
 cat >"$T/manifest.json" <<EOF
 {"schema":1,"baked":"0.2.0-rc.2","floor":"0.2.0-rc.2"}
 EOF

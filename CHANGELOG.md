@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.17.3（未发布）
+
+- **版本号进路径、进 JSON 之前先校验（审计 #16）** —— `_ver` / `_node_ver` 原来不做 semver 校验就拼进 `base/dsh-<ver>`，而 `promote_layer` 在那里 `mv` / `rm -rf`：`dsh.json` 里写 `baked = "0.2.0-rc.2/../../.."`、旧层又在的话，会把 `base/dsh-0.2.0-rc.2` 整个 `mv` 到 DSH_ROOT 外面去；active 指针同理，原样拼进 bind 挂载的路径。现在 `ver_ok` 先校验（库在就 `semver_check`，不在也挡掉路径分隔符与空白），bootstrap 里 `dsh.json` 的 `baked`、`node.json` 的 `version` 不合法就 exit 30（不再从文件名猜、不再填 `unknown`），`active_layer` 校验指针内容，status 报 `invalid（不是版本号）`。写 JSON 的各入口现在只会拿到校验过的版本号、限定字符集的 token 与数字端口。契约测试 2.3 / 2.4。
+
 ## v1.0.16.3（未发布）
 
 - **diag 的 `/dev` 与 devpts 两项证据只在容器跑着时判（审计 #15）** —— `/dev` 是 `rt_mounts_up` 每次启动用 tmpfs + mknod 重建的，停机时磁盘上看到的是 tarball 自带的普通文件。diag 不区分运行态，把停机 + android-bind 关掉的手机报成 E-L1C-DEV-001，还凑出 SIG-NOT-ROOTFS。现在 `pid_alive` 才判这两项，停机时显示「- 容器没起」，不算命中；rootfs 不存在仍然报，层只读那项是宿主侧事实照旧。契约测试：3 / 3b 先起假实例再判，新增 3e「停机 + `/dev/null` 是普通文件 → 全绿」。

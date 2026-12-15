@@ -98,6 +98,23 @@ alpha_allowed() {
     [ -f "$STATE_DIR/allow-alpha" ]
 }
 
+# 层名（= 版本号）会被拼进 base/dsh-<ver> 这样的路径（promote_layer 在那里 mv / rm -rf），
+# 还会原样写进 .layer / bootstrap.json 的 JSON。所以它必须是干净的 semver：
+# 带 / 的「版本」（如 0.2.0-rc.2/../../..）能把 mv / rm -rf 引到 DSH_ROOT 之外去（审计 #16）。
+ver_ok() {
+    case ${1:-} in
+        ''|*/*|*[!0-9A-Za-z.+-]*) return 1 ;;
+    esac
+    if [ -n "$GATE_LIB" ]; then
+        . "$GATE_LIB"
+        semver_check "$1"
+        return $?
+    fi
+    # 没有库（模块装坏了）：上面已经挡掉了路径分隔符与空白，路径安全够用；
+    # 语义是否合法留给启动时的版本闸门（缺库本来就 50）。
+    return 0
+}
+
 pid_of() { cat "$PID_FILE" 2>/dev/null; }
 
 # /proc/<pid>/stat 的第 22 个字段 = 进程启动时刻（clock ticks），跨 exec 不变。
@@ -127,9 +144,14 @@ pid_ours() {
 }
 pid_alive() { pid_ours; }
 
-active_layer() {
+active_raw() { # 指针文件的原样内容（只读、不校验）
     [ -f "$ACTIVE_FILE" ] || return 1
     sed -n '1p' "$ACTIVE_FILE" 2>/dev/null | tr -d ' \r\n'
+}
+active_layer() { # 校验过的层名；指针里不是版本号就当作「没有」
+    _al=$(active_raw) || return 1
+    ver_ok "$_al" || return 1
+    printf '%s\n' "$_al"
 }
 
 dsh_dir_of() { printf '%s/dsh-%s\n' "$BASE_DIR" "${1-}"; }
@@ -557,6 +579,9 @@ do_start() {
         log "already running (pid $(pid_of))"; mark "START already-running"; return 10
     fi
     _layer=$(active_layer) || _layer=""
+    if [ -z "$_layer" ] && _raw=$(active_raw) && [ -n "$_raw" ]; then
+        log "active 指针里不是版本号（$_raw）：先 bootstrap"; mark "START payload-missing"; return 30
+    fi
     if ! layer_ok "$_layer"; then
         log "DSH 层未就绪（active=${_layer:-空}）：先 bootstrap"; mark "START payload-missing"; return 30
     fi
@@ -613,7 +638,12 @@ print_runtime_line() {
 do_status() {
     _layer=$(active_layer) || _layer=""
     if [ -z "$_layer" ]; then
-        _lstate="none"
+        # 指针文件在、但内容不是版本号：说清楚，别让它看起来像「从没装过」
+        if _raw=$(active_raw) && [ -n "$_raw" ]; then
+            _layer=$_raw; _lstate="invalid（不是版本号）"
+        else
+            _lstate="none"
+        fi
     elif layer_ok "$_layer"; then
         _lstate="ok"
     else
@@ -782,13 +812,21 @@ do_bootstrap() {
     layer_meta_check dsh "$_dsh_tar" "$INBOX_DIR/dsh.json" \
         || { boot_write failed verifying 40 "meta-mismatch" ""; mark "BOOTSTRAP verify-failed"; return 30; }
 
+    # 版本号要拼进 base/dsh-<ver> 的路径（promote_layer 会在那里 mv / rm -rf），还要写进 .layer 与
+    # bootstrap.json 的 JSON —— 先校验，不合法就到此为止（审计 #16）。也不再从文件名猜、不再填 unknown：
+    # 旁挂清单里没有版本号，就是清单残缺。
     _ver=$(json_field "$INBOX_DIR/dsh.json" baked)
-    if [ -z "$_ver" ]; then
-        _ver=$(basename "$_dsh_tar" .tar.gz)
-        _ver=${_ver#dsh-}
-    fi
     _node_ver=$(json_field "$INBOX_DIR/node.json" version)
-    [ -n "$_node_ver" ] || _node_ver="unknown"
+    if ! ver_ok "$_ver"; then
+        boot_write failed verifying 40 "version-invalid" ""
+        log "dsh.json 的 baked 不是合法版本号（${_ver:-空}）—— 不拿它拼路径"
+        mark "BOOTSTRAP verify-failed"; return 30
+    fi
+    if ! ver_ok "$_node_ver"; then
+        boot_write failed verifying 40 "version-invalid" ""
+        log "node.json 的 version 不是合法版本号（${_node_ver:-空}）—— 不拿它拼路径"
+        mark "BOOTSTRAP verify-failed"; return 30
+    fi
 
     # manifest.layers：模块包带的层哈希（guards.verify_layer_hashes）。带真值就必须对得上；
     # REPLACE_ME（开发包）或压根没有这一项时跳过并明说 —— 发布模式的生成器不会让 REPLACE_ME 出模块包。
