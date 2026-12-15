@@ -19,7 +19,7 @@
 #   active                 一行：DSH 层名（= payload 的 baked）
 #   inbox/                 node-<ver>.tar.gz + node.json · dsh-<baked>.tar.gz + dsh.json
 #
-# 测试缝（只给 tools/test-service.sh 用）: DSH_ROOT / DSH_RUNTIME=fake / DSH_FAULT=stop|switch
+# 测试缝（只给 tools/test-service.sh 用）: DSH_ROOT / DSH_RUNTIME=fake / DSH_FAULT=stop|switch|copy
 # DSH_ALLOW_ALPHA=1 不是测试缝：非 rc 预发布的放行开关（另见 state/allow-alpha）
 # DSH_RUNTIME 默认 real（生产路径）；fake 只在测试里显式给 —— 开机钩子不传任何变量。
 
@@ -966,17 +966,38 @@ do_install() {
     if [ -z "$_f" ] || [ ! -f "$_f" ]; then
         log "install: 文件不存在: ${_f:-<空>}"; mark "INSTALL bad-arg"; return 30
     fi
-    case $_f in
-        *node-*.tar.gz|*dsh-*.tar.gz|*.json) ;;
-        *) log "install: 只接受 node-*.tar.gz / dsh-*.tar.gz / *.json"; mark "INSTALL bad-arg"; return 30 ;;
+    # 只看**文件名**：拿整条路径去匹配，会把 /sdcard/node-stuff/dsh-0.3.0-rc.2.tar.gz 认成 node 层
+    #（然后顺手删掉 inbox 里的 node tarball）；任意 *.json 也会被收下（审计 #18）。
+    _b=$(basename "$_f")
+    case $_b in
+        node-*.tar.gz) _kind=node ;;
+        dsh-*.tar.gz)  _kind=dsh ;;
+        node.json|dsh.json) _kind=json ;;
+        *) log "install: 只接受 node-*.tar.gz / dsh-*.tar.gz / node.json / dsh.json（看的是文件名：$_b）"; mark "INSTALL bad-arg"; return 30 ;;
     esac
-    # inbox 只保留"下一份待装"的同类产物：否则 bootstrap 会挑到旧的那个
-    case $_f in
-        *node-*.tar.gz) rm -f "$INBOX_DIR"/node-*.tar.gz 2>/dev/null || true ;;
-        *dsh-*.tar.gz)  rm -f "$INBOX_DIR"/dsh-*.tar.gz 2>/dev/null || true ;;
+    # 先拷到临时名，成功了才轮换：cp 失败（空间不够 / 源文件读不了）时 inbox 里的旧件原封不动。
+    # 旧实现先 rm 旧 tarball 再 cp，cp 一失败 inbox 就空了。代价是峰值空间 = 旧 + 新。
+    rm -f "$INBOX_DIR"/.incoming-* 2>/dev/null || true      # 上次被打断留下的半截文件
+    _tmp="$INBOX_DIR/.incoming-$_b.$$"
+    if [ "$DSH_FAULT" = "copy" ]; then
+        log "fault injected: 拷贝失败（$_b）"; mark "INSTALL copy-failed"; return 30
+    fi
+    if ! cp "$_f" "$_tmp" 2>/dev/null; then
+        rm -f "$_tmp" 2>/dev/null || true
+        log "install: 拷贝失败（$_b）—— inbox 保持原样（先看看空间）"; mark "INSTALL copy-failed"; return 30
+    fi
+    # inbox 只保留"下一份待装"的同类产物：否则 bootstrap 会挑到旧的那个。
+    # 同名的不用先删（mv 直接原子替换）；不同名的先删旧的再落位 —— 宁可在这一瞬间没有 tarball，
+    # 也不要让并发的 bootstrap 挑到旧版本。
+    case $_kind in
+        node) for _old in "$INBOX_DIR"/node-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
+        dsh)  for _old in "$INBOX_DIR"/dsh-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
     esac
-    cp "$_f" "$INBOX_DIR/" || { mark "INSTALL copy-failed"; return 30; }
-    log "installed: $(basename "$_f") -> inbox"; mark "INSTALL ok"; return 0
+    if ! mv -f "$_tmp" "$INBOX_DIR/$_b" 2>/dev/null; then
+        rm -f "$_tmp" 2>/dev/null || true
+        log "install: 落位失败（$_b）"; mark "INSTALL copy-failed"; return 30
+    fi
+    log "installed: $_b -> inbox"; mark "INSTALL ok"; return 0
 }
 
 do_logs() {

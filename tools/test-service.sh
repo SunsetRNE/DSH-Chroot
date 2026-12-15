@@ -124,6 +124,25 @@ fi
 run_has "bootstrap 第二次 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
 
 echo
+echo "== 2.1) install：只看文件名；先拷后轮换，拷失败 inbox 不动（审计 #18） =="
+mkdir -p "$PKG/node-stuff"
+cp "$PKG/dsh-0.2.0-rc.2.tar.gz" "$PKG/node-stuff/dsh-0.2.0-rc.2.tar.gz"
+printf '{}\n' >"$PKG/whatever.json"
+run "随便一个 json -> 30" 30 SVC_RUN install "$PKG/whatever.json"
+run_has "路径里带 node- 的 dsh 层 -> 按文件名认作 dsh" 0 "dsh-0.2.0-rc.2.tar.gz -> inbox" SVC_RUN install "$PKG/node-stuff/dsh-0.2.0-rc.2.tar.gz"
+if [ -f "$T/inbox/node-24.19.0.tar.gz" ]; then
+    _ok "装 dsh 层没有误删 inbox 里的 node 层"
+else
+    _no "node 层被误删" "$(ls -A "$T/inbox" | tr '\n' ' ')"
+fi
+_out=$(DSH_FAULT=copy sh "$SVC" install "$PKG/node-24.19.0.tar.gz" 2>&1); _rc=$?
+if [ "$_rc" -eq 30 ] && [ -f "$T/inbox/node-24.19.0.tar.gz" ] && [ -z "$(ls "$T/inbox"/.incoming-* 2>/dev/null)" ]; then
+    _ok "拷贝失败 -> 30，inbox 里的旧 tarball 原封不动"
+else
+    _no "拷贝失败后 inbox 被清空" "rc=$_rc；inbox: $(ls -A "$T/inbox" | tr '\n' ' ')"
+fi
+
+echo
 echo "== 2.2) 校验链：旁挂清单、归档内 meta、manifest.layers 缺一不可 =="
 chain_setup() {
     CHAIN_T=$(mktemp -d /tmp/dsh-chain.XXXXXX)

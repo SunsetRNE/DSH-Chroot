@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.19.3（未发布）
+
+- **`install` 只看文件名；先拷后轮换，拷失败 inbox 不动（审计 #18）** —— `do_install` 拿整条路径去匹配 `node-*.tar.gz` / `dsh-*.tar.gz`：`/sdcard/node-stuff/dsh-0.3.0-rc.2.tar.gz` 会被认成 node 层并顺手删掉 inbox 里的 node tarball，任意 `*.json` 都收；而且先 `rm` 旧 tarball 再 `cp`，`cp` 一失败（空间不够）inbox 就空了。现在只匹配文件名（`node-*.tar.gz` / `dsh-*.tar.gz` / `node.json` / `dsh.json`），先 `cp` 到 `.incoming-<名>.<pid>`、成功后才删旧件并 `mv` 落位（同名直接原子替换），失败时 inbox 原封不动并提示看空间（代价：峰值空间 = 旧 + 新）。契约测试 2.1。
+
 ## v1.0.18.3（未发布）
 
 - **manifest 的死配置：`node_floor` 与 `runtime` 三个标量接上，其余明说未接线（审计 #17）** —— `runtime` / `access` / `files` / `guards` / `node_floor` / `pnpm_floor` 原来没人读，模板还写着「容器内的用户不能改（改了也会被启动校验发现并回落基线）」，而壳从不校验 manifest 有没有被改过。现在起容器前核对 Node 层版本，低于 `node_floor`（或读不出、或 `node_floor` 本身不合法）就 exit 50，status 报 `deny (node-below-floor)`；`runtime.dsh_cmd` / `web_profile` / `port` 真读（不合法退回 `dsh` / `web` / `0`），启动命令行与容器内 `dsh --version` 跟着走。模板加 `_unwired` 清单（`extra_args` / `trusted_hosts` / `host` / `access.*` / `files.*` / `guards` 其余三项），删掉 `pnpm_floor`，改掉那句不实的防篡改说明。契约测试 10.7 / 11a。
