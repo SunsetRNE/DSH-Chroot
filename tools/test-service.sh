@@ -385,6 +385,31 @@ run_has "旧 .layer 没有 sha256 -> 重新自举一次" 0 "重新自举" SVC_RU
 run_has "自举后恢复幂等 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
 
 echo
+echo "== 6.6) run/bootstrap.json 显式 600（开机钩子跑在 umask 0 下，真机实测落成 666）=="
+_mode_of() { stat -c %a "$1" 2>/dev/null || ls -l "$1" 2>/dev/null | awk '{print $1}'; }
+_is600() { _m=$(_mode_of "$1"); [ "$_m" = "600" ] || [ "$_m" = "-rw-------" ]; }
+T3=$(mktemp -d /tmp/dsh-svc-test.XXXXXX)
+_out=$( ( umask 000; DSH_ROOT="$T3" sh "$SVC" bootstrap ) 2>&1 ); _rc=$?
+if _is600 "$T3/run/bootstrap.json"; then
+    _ok "umask 0 下新建的 bootstrap.json 是 600（实得 $(_mode_of "$T3/run/bootstrap.json")）"
+else
+    _no "bootstrap.json 新建权限" "rc=$_rc；实得 $(_mode_of "$T3/run/bootstrap.json")；$_out"
+fi
+if grep -q '"state":"failed"' "$T3/run/bootstrap.json" 2>/dev/null; then
+    _ok "内容没被收紧改动（state=failed）"
+else
+    _no "bootstrap.json 内容" "$(cat "$T3/run/bootstrap.json" 2>/dev/null)"
+fi
+chmod 666 "$T3/run/bootstrap.json" 2>/dev/null
+( umask 000; DSH_ROOT="$T3" sh "$SVC" bootstrap ) >/dev/null 2>&1
+if _is600 "$T3/run/bootstrap.json"; then
+    _ok "上一版留下的 666 旧文件再写一次就收紧到 600"
+else
+    _no "bootstrap.json 旧文件收紧" "实得 $(_mode_of "$T3/run/bootstrap.json")"
+fi
+rm -rf "$T3" 2>/dev/null || true
+
+echo
 echo "== 7) 退出码 20 / 40（故障注入）"
 SVC_RUN start >/dev/null 2>&1
 _out=$(DSH_FAULT=stop sh "$SVC" stop 2>&1); _rc=$?

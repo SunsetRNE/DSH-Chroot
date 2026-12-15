@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.22.3（未发布）
+
+- **`run/bootstrap.json` 显式 600** —— 开机钩子跑在 umask 0 下，真机实测 `bootstrap.json` 落成 666（任何能进 `run/` 的进程都能改它报的状态）。`boot_write` 改为 umask 077 写入再 `chmod 600`，和 `run/dsh.json`（含 token，显式 600）一个规矩；上一版留下的 666 旧文件再写一次即收紧。契约测试 6.6（3 条）
+
 ## v1.0.21.3（未发布）
 
 - **换层成功后清理旧层，磁盘不再只增（审计 #21）** —— `promote_layer` 每次换层留一份 `<层>.old`，`base/` 下还会多一棵不再被引用的 `dsh-<旧版本>`，失败的自举还会留下 `.staging-*`；三者从不清理，几轮升级就能把手机存储吃满。现在换层成功后清掉这三类，保留 active、manifest 的 baked 与换层前那一层（ADR-009 的回退目标仍然可用）。契约测试 11c。

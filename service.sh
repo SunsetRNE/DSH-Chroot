@@ -173,8 +173,12 @@ boot_state() {
 
 boot_write() {
     _p5=${5-}
-    printf '{"state":"%s","stage":"%s","progress":%s,"error":"%s","payload":"%s"}\n' \
-        "$1" "$2" "$3" "$4" "$_p5" >"$BOOT_FILE" 2>/dev/null || true
+    # 显式 600，和 run/dsh.json 一个规矩：开机钩子是在 umask 0 下跑的（真机实测
+    # bootstrap.json 落成 666）。已存在的文件不受 umask 影响，所以还得再 chmod 一次。
+    ( umask 077
+      printf '{"state":"%s","stage":"%s","progress":%s,"error":"%s","payload":"%s"}\n' \
+          "$1" "$2" "$3" "$4" "$_p5" >"$BOOT_FILE" 2>/dev/null ) || true
+    chmod 600 "$BOOT_FILE" 2>/dev/null || true
 }
 
 json_field() { # $1=file $2=key（用 # 作分隔符：manifest.layers 的键里有 /）
