@@ -492,6 +492,22 @@ printf '%s\n' "0.2.1-rc.2" >"$T/active"
 run_has "闸门恢复 ok" 0 "version-ok" SVC_RUN start
 SVC_RUN stop >/dev/null 2>&1
 
+# 10.7 Node 层的 floor（manifest.node_floor）：低于就 50，status 照实报（审计 #17）
+cat >"$T/manifest.json" <<EOF
+{"schema":1,"baked":"0.2.0-rc.2","baked_seq":2,"floor":"0.2.0-rc.2","node_floor":"26.13.1"}
+EOF
+run_has "Node 层 24.19.0 低于 node_floor 26.13.1 -> 50" 50 "node_floor" SVC_RUN start
+run_has "status 报 deny (node-below-floor)" 0 "node-below-floor" SVC_RUN status
+cat >"$T/manifest.json" <<EOF
+{"schema":1,"baked":"0.2.0-rc.2","baked_seq":2,"floor":"0.2.0-rc.2","node_floor":"abc"}
+EOF
+run_has "node_floor 本身不合法 -> 50" 50 "node_floor" SVC_RUN start
+cat >"$T/manifest.json" <<EOF
+{"schema":1,"baked":"0.2.0-rc.2","baked_seq":2,"floor":"0.2.0-rc.2","node_floor":"24.0.0"}
+EOF
+run_has "Node 层不低于 node_floor -> 正常启动" 0 "version-ok" SVC_RUN start
+SVC_RUN stop >/dev/null 2>&1
+
 echo
 echo "== 11) real 运行时（P2）：失败路径必须如实报 60，不假装成功"
 SVC_RUN stop >/dev/null 2>&1
@@ -521,6 +537,30 @@ printf '{"schema":1,"port":1,"runtime":"real"}\n' >"$T/run/dsh.json"
 run_has "配置与实际不一致时两个都报" 0 "run/dsh.json: real" SVC_RUN status
 run_has "旧记录不许冒充现状" 0 "旧记录" SVC_RUN status
 rm -f "$T/run/dsh.json"
+
+echo
+echo "== 11a) manifest 的 runtime.*：真读了，不合法就退回默认（审计 #17） =="
+# rt_real_start 要 root + 真容器，这里把取值的函数原文抽出来单跑（与 service.sh 里是同一段文本）。
+sed -n '/^json_field()/,/^}/p;/^json_num()/,/^}/p;/^rt_runtime_opts()/,/^}/p' "$SVC" >"$T/opts.sh"
+_rt() { # $1=manifest 内容 -> "cmd profile port"
+    printf '%s\n' "$1" >"$T/m.json"
+    ( . "$T/opts.sh"; MANIFEST_FILE="$T/m.json"; rt_runtime_opts; printf '%s %s %s\n' "$RT_CMD" "$RT_PROFILE" "$RT_PORT" )
+}
+_rt_expect() { # $1=描述 $2=期望 $3=manifest
+    _got=$(_rt "$3")
+    if [ "$_got" = "$2" ]; then _ok "$1"; else _no "$1" "期望 '$2' 实得 '$_got'"; fi
+}
+_rt_expect "模板里的默认值原样读出" "dsh web 0" '{"runtime":{"dsh_cmd":"dsh","web_profile":"web","port":0}}'
+_rt_expect "port 改了会读进去" "dsh web 8080" '{"runtime":{"dsh_cmd":"dsh","web_profile":"web","port":8080}}'
+_rt_expect "生成器产出的多行 manifest 同样读得到" "dsh web 8080" '{
+  "runtime": {
+    "dsh_cmd": "dsh",
+    "web_profile": "web",
+    "port": 8080
+  }
+}'
+_rt_expect "不合法的值退回默认（不猜、不执行）" "dsh web 0" '{"runtime":{"dsh_cmd":"../evil","web_profile":"web;rm -rf /","port":99999}}'
+_rt_expect "manifest 没有 runtime 段 -> 默认" "dsh web 0" '{"baked":"0.2.0-rc.2"}'
 
 echo
 echo "== 11b) 启动管道的后台 reader：失败路径不许泄漏进程（审计 #14） =="

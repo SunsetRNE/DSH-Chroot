@@ -1381,6 +1381,9 @@ alpha 层带着全部第三方插件裸跑，正是 ADR-023 要禁止的情形�
   `floor < installed < baked` 的 alpha（例：`0.2.1-alpha.5` 配 baked `0.2.1-rc.2`）会拿到 `safe_mode=0`。
   按 ADR-023「只认预发布通道，不比大小」，三份实现统一改成**任何非 rc 预发布都 `safe_mode=1`**（向量 19 → 22）。
 - `status` 仍只读、仍返回 0，但会如实报 `deny (alpha-needs-safe-mode)` 或「已显式放行」。
+- **Node 层也过闸门**（审计 #17）：`manifest.node_floor` 原来没人读，而 `docs/baseline.md` 写着
+  「烘焙值的 Node 版本仍要由你的 manifest 兜住」。现在起容器前核对 Node 层版本，低于 `node_floor`
+  （或读不出、或 `node_floor` 本身不合法）就 exit 50；`status` 报 `deny (node-below-floor)`。
 
 等 ADR-023 的插件禁用机制做出来，再把「拒绝」换成真正的安全模式。
 
@@ -1529,6 +1532,11 @@ toybox 两种写法 → busybox → 仍不行则写 `run/layers-rw`，`status` �
 - 要做**文件通道 / 公开导出 / 容器内 install** → 挂载表扩容，本 ADR 决定 C 重写；
 - `dsh` 改掉启动行格式（或改成语义化 JSON）→ 决定 B 的解析要跟着改（`60` 是兜底，不会静默起错）；
 - 需要"停容器但保留内部进程"→ 现模型（进程组 + 卸载）不支持，要换运行时抽象。
+
+**补记（审计 #17）**：`manifest.runtime` 原来整段是死配置。现在 `dsh_cmd` / `web_profile` / `port`
+三个标量真读（值不合法退回默认 `dsh` / `web` / `0`），启动命令行与容器内 `dsh --version` 都跟着走；
+`extra_args` / `trusted_hosts`（JSON 数组）与 `host`（本版固定 `127.0.0.1`，局域网要另开决定）不接线，
+连同 `access.*` / `files.*` / `guards` 的另外三项一起列在模板的 `_unwired` 里；`pnpm_floor` 删掉。
 
 ### 相关
 

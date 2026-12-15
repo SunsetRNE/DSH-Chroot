@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.18.3（未发布）
+
+- **manifest 的死配置：`node_floor` 与 `runtime` 三个标量接上，其余明说未接线（审计 #17）** —— `runtime` / `access` / `files` / `guards` / `node_floor` / `pnpm_floor` 原来没人读，模板还写着「容器内的用户不能改（改了也会被启动校验发现并回落基线）」，而壳从不校验 manifest 有没有被改过。现在起容器前核对 Node 层版本，低于 `node_floor`（或读不出、或 `node_floor` 本身不合法）就 exit 50，status 报 `deny (node-below-floor)`；`runtime.dsh_cmd` / `web_profile` / `port` 真读（不合法退回 `dsh` / `web` / `0`），启动命令行与容器内 `dsh --version` 跟着走。模板加 `_unwired` 清单（`extra_args` / `trusted_hosts` / `host` / `access.*` / `files.*` / `guards` 其余三项），删掉 `pnpm_floor`，改掉那句不实的防篡改说明。契约测试 10.7 / 11a。
+
 ## v1.0.17.3（未发布）
 
 - **版本号进路径、进 JSON 之前先校验（审计 #16）** —— `_ver` / `_node_ver` 原来不做 semver 校验就拼进 `base/dsh-<ver>`，而 `promote_layer` 在那里 `mv` / `rm -rf`：`dsh.json` 里写 `baked = "0.2.0-rc.2/../../.."`、旧层又在的话，会把 `base/dsh-0.2.0-rc.2` 整个 `mv` 到 DSH_ROOT 外面去；active 指针同理，原样拼进 bind 挂载的路径。现在 `ver_ok` 先校验（库在就 `semver_check`，不在也挡掉路径分隔符与空白），bootstrap 里 `dsh.json` 的 `baked`、`node.json` 的 `version` 不合法就 exit 30（不再从文件名猜、不再填 `unknown`），`active_layer` 校验指针内容，status 报 `invalid（不是版本号）`。写 JSON 的各入口现在只会拿到校验过的版本号、限定字符集的 token 与数字端口。契约测试 2.3 / 2.4。

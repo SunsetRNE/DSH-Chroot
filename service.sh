@@ -106,7 +106,7 @@ ver_ok() {
         ''|*/*|*[!0-9A-Za-z.+-]*) return 1 ;;
     esac
     if [ -n "$GATE_LIB" ]; then
-        . "$GATE_LIB"
+        gate_load
         semver_check "$1"
         return $?
     fi
@@ -213,7 +213,7 @@ version_gate() {
     _vg_baked=$(json_field "$MANIFEST_FILE" baked)
     _vg_installed=$(json_field "$(dsh_dir_of "$_layer")/.layer" version)
 
-    . "$GATE_LIB"
+    gate_load
     semver_decide "$_vg_installed" "$_vg_floor" "$_vg_baked"
 
     if [ "$SEMVER_VERDICT" = "ok" ]; then
@@ -225,7 +225,13 @@ version_gate() {
             fi
             log "版本闸门：installed=${_vg_installed:-空} 属非 rc 预发布（$SEMVER_REASON）→ 已显式放行；安全模式仍未实现，第三方插件没有禁用"
         fi
-        log "版本闸门：ok reason=$SEMVER_REASON installed=${_vg_installed:-空} floor=$_vg_floor baked=$_vg_baked"
+        node_gate_state
+        if [ "$NG_STATE" != "ok" ] && [ "$NG_STATE" != "no-floor" ]; then
+            log "版本闸门拒绝启动：$NG_NOTE → 换 Node 层（重新 bootstrap）"
+            mark "START version-denied"
+            return 50
+        fi
+        log "版本闸门：ok reason=$SEMVER_REASON installed=${_vg_installed:-空} floor=$_vg_floor baked=$_vg_baked node=${NG_VER:-空}"
         mark "START version-ok"
         return 0
     fi
@@ -253,6 +259,36 @@ version_gate() {
     return 50
 }
 
+# 库只 source 一次：它开头会把 SEMVER_VERDICT / SEMVER_REASON 清空，
+# 判完 DSH 再 source 一次（Node 那道）就把刚做出的判定冲掉了。
+gate_load() {
+    [ -n "${GATE_LOADED:-}" ] && return 0
+    . "$GATE_LIB"
+    GATE_LOADED=1
+}
+
+# Node 层的 floor（manifest.node_floor）。DSH 0.3.0-rc.2 的 engines 要求 Node ^24.22.3 || >=26.13.1；
+# 与其等容器里 dsh 自己报一句 engines 不满足，不如起容器之前就拦下来（审计 #17：node_floor 原来是死配置）。
+# 结果放在 NG_STATE / NG_VER / NG_FLOOR / NG_NOTE。
+node_gate_state() {
+    NG_FLOOR=$(json_field "$MANIFEST_FILE" node_floor)
+    NG_VER=$(json_field "$NODE_DIR/.layer" version)
+    NG_NOTE=""
+    if [ -z "$NG_FLOOR" ]; then NG_STATE=no-floor; return 0; fi
+    gate_load
+    if ! semver_check "$NG_FLOOR"; then
+        NG_STATE=invalid-floor; NG_NOTE="manifest 的 node_floor 不是合法版本号（$NG_FLOOR）"; return 0
+    fi
+    if ! semver_check "$NG_VER"; then
+        NG_STATE=invalid; NG_NOTE="Node 层版本读不出或非法（${NG_VER:-空}）"; return 0
+    fi
+    if semver_cmp "$NG_VER" "$NG_FLOOR" && [ "$SEMVER_CMP" = -1 ]; then
+        NG_STATE=below-floor; NG_NOTE="Node 层 $NG_VER 低于 node_floor $NG_FLOOR"; return 0
+    fi
+    NG_STATE=ok
+    return 0
+}
+
 # 只读版（给 status）：不切指针、不启动，只回答"现在这一层允不允许跑"
 version_state() {
     if [ -z "$MANIFEST_FILE" ]; then echo "manifest-missing"; return 0; fi
@@ -261,21 +297,33 @@ version_state() {
     _vs_floor=$(json_field "$MANIFEST_FILE" floor)
     _vs_baked=$(json_field "$MANIFEST_FILE" baked)
     _vs_installed=$(json_field "$(dsh_dir_of "$_vs_layer")/.layer" version)
-    . "$GATE_LIB"
+    gate_load
     semver_decide "$_vs_installed" "$_vs_floor" "$_vs_baked"
+    node_gate_state
+    _vs_note="node=${NG_VER:-空}"
+    case $NG_STATE in
+        no-floor) _vs_note="node=${NG_VER:-空}（manifest 没有 node_floor）" ;;
+        below-floor|invalid|invalid-floor)
+            # Node 层过不了 floor：start 会拒绝，status / diag 也要照实说
+            _vs_note=$NG_NOTE
+            # DSH 自己已经被拒时先报 DSH 的原因（start 也是先过 DSH 闸门）；DSH 放行才轮到 Node
+            if [ "$SEMVER_VERDICT" = "ok" ]; then
+                SEMVER_VERDICT=deny; SEMVER_REASON=node-below-floor
+            fi ;;
+    esac
     if [ "$SEMVER_VERDICT" = "ok" ] && [ "$SEMVER_SAFE_MODE" = "1" ]; then
         # 与 start 同一套处置：安全模式没实现，非 rc 预发布要么被拒、要么是用户显式放行
         if alpha_allowed; then
-            printf 'ok (%s) · installed=%s floor=%s baked=%s · 非 rc 预发布已显式放行，安全模式未实现' \
-                "$SEMVER_REASON" "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}"
+            printf 'ok (%s) · installed=%s floor=%s baked=%s · 非 rc 预发布已显式放行，安全模式未实现 · %s' \
+                "$SEMVER_REASON" "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}" "$_vs_note"
         else
-            printf 'deny (alpha-needs-safe-mode) · installed=%s floor=%s baked=%s · 非 rc 预发布：安全模式未实现，start 会拒绝' \
-                "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}"
+            printf 'deny (alpha-needs-safe-mode) · installed=%s floor=%s baked=%s · 非 rc 预发布：安全模式未实现，start 会拒绝 · %s' \
+                "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}" "$_vs_note"
         fi
         return 0
     fi
-    printf '%s (%s) · installed=%s floor=%s baked=%s safemode=%s' \
-        "$SEMVER_VERDICT" "$SEMVER_REASON" "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}" "$SEMVER_SAFE_MODE"
+    printf '%s (%s) · installed=%s floor=%s baked=%s safemode=%s · %s' \
+        "$SEMVER_VERDICT" "$SEMVER_REASON" "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}" "$SEMVER_SAFE_MODE" "$_vs_note"
 }
 
 # ---------- 运行时适配层（换容器实现只改这两个函数） ----------
@@ -450,7 +498,27 @@ rt_fail() { # $1=原因
     return 1
 }
 
+# manifest 的 runtime.*：三个标量真读（审计 #17：原来整个 runtime 段是死配置）。
+# 值不合法就用默认值 —— 不猜、不让一个坏字段把启动搞崩。
+# 不读的有：extra_args / trusted_hosts（JSON 数组，mksh 里没法稳妥解析）、host（本版固定 127.0.0.1，
+# 局域网访问要另开决定，见 E-L4U-HOST-001 / ADR-006）。模板的 _unwired 里都列着。
+rt_runtime_opts() { # 设置 RT_CMD / RT_PROFILE / RT_PORT
+    RT_CMD=dsh; RT_PROFILE=web; RT_PORT=0
+    [ -n "$MANIFEST_FILE" ] || return 0
+    _ro=$(json_field "$MANIFEST_FILE" dsh_cmd)
+    case $_ro in ''|*[!A-Za-z0-9._-]*) ;; *) RT_CMD=$_ro ;; esac
+    _ro=$(json_field "$MANIFEST_FILE" web_profile)
+    case $_ro in ''|*[!A-Za-z0-9._-]*) ;; *) RT_PROFILE=$_ro ;; esac
+    _ro=$(json_num "$MANIFEST_FILE" port)
+    case $_ro in
+        ''|*[!0-9]*|[0-9][0-9][0-9][0-9][0-9][0-9]*) ;;      # 空 / 非数字 / 六位以上：不可信
+        *) if [ "$_ro" -le 65535 ]; then RT_PORT=$_ro; fi ;;
+    esac
+    return 0
+}
+
 rt_real_start() {
+    rt_runtime_opts
     _r=$(rt_container_rootfs)
     if [ ! -d "$_r" ]; then
         log "runtime: 容器 rootfs 不存在（$_r）—— 先 chroot-distro install <distro>"
@@ -486,7 +554,7 @@ rt_real_start() {
     _got_ver=$(timeout "$RT_VERIFY_TIMEOUT" chroot "$_r" /usr/bin/env -i \
         PATH="$RT_NODE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
         HOME=/root DSH_HOME="$RT_HOME_IN" \
-        "$RT_DSH/bin/dsh" --version 2>>"$_dshlog" | head -n1 | tr -d ' \r')
+        "$RT_DSH/bin/$RT_CMD" --version 2>>"$_dshlog" | head -n1 | tr -d ' \r')
     _got_ver=${_got_ver#v}
     if [ "$_got_ver" != "$_want_ver" ]; then
         rt_fail "容器内 dsh --version = ${_got_ver:-空}，与层版本 ${_want_ver:-空} 不符（看 $LOG_DIR/dsh.log）"
@@ -499,7 +567,7 @@ rt_real_start() {
         chroot "$_r" /usr/bin/env -i \
         PATH="$RT_NODE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
         HOME=/root DSH_HOME="$RT_HOME_IN" TMPDIR=/tmp SHELL=/bin/bash LANG=C.UTF-8 TERM=xterm-256color \
-        "$RT_DSH/bin/dsh" web --port 0 --no-open --host 127.0.0.1 \
+        "$RT_DSH/bin/$RT_CMD" "$RT_PROFILE" --port "$RT_PORT" --no-open --host 127.0.0.1 \
         </dev/null >"$RUN_DIR/.boot.fifo" 2>>"$_dshlog" &
     # 必须切断继承来的 fd：否则这个后台 reader 会一直占着调用者的 stdout，
     # 让 `dsh-ctl start | tail` / `$(dsh-ctl start)` 这类用法永远等不到 EOF。
