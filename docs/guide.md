@@ -17,11 +17,11 @@
 | 设备侧证据（root 形态 / 系统版本 / 固件包） | ✅ 齐了（见 §4、[docs/recovery.md](./recovery.md) §9） |
 | **设备 shell 通道** | ✅ **已连接**（2026-10-16，经 root：`uid=0` + SELinux `u:r:ksu:s0`）；只读核查已跑完 → §5 |
 | **命门：容器内 PTY** | ✅ **完全闭环**（2026-10-18）：proot 实测（§9.1）+ **真 chroot 复验**（§9.1.1，chroot-distro 2.1.0 + ubuntu noble，`/dev/pts/0`） |
-| **壳骨架**（service.sh + dsh-ctl） | ✅ 2026-10-18：六条契约 + 退出码 + 两层 bootstrap（Node 层复用）· 契约测试 43 + 11 条，dash/mksh 双端与 CI 全绿 |
+| **壳骨架**（service.sh + dsh-ctl） | ✅ 2026-10-18：六条契约 + 退出码 + 两层 bootstrap（Node 层复用）· 契约测试 114 + 11 条，dash/mksh 双端与 CI 全绿 |
 | **版本闸门（三实现 + 真机）** | ✅ **真机闭环**（2026-10-17）：mksh R59 · PJD110 / Android 16 · `RESULT ok 76/76`；Python / POSIX sh / Node 三实现同一张表（[versioning §9](./versioning.md)） |
-| **版本号分层（ADR-025）** | ✅ 2026-10-18：第 4 位 = 烘焙台账 `seq`（对着 `baked`，不对着 `floor`）· 三份真源各管一件事 · [tools/test-versioning.py](../tools/test-versioning.py) 20 条断言（含拒绝类） |
-| **版本闸门接线（ADR-026）** | ✅ 2026-10-18：`decide` 纯函数（19 条向量 · 5 实现 95/95）· `service.sh start` 前判定 · 低于 floor **回落 baked** · 新退出码 **50** · 壳契约 43 条（dash/mksh） |
-| **模块打包（引导器包）** | ✅ 2026-10-18：`tools/build-module.py` · 确定性 + 安装模拟 **22/22**（[docs/module.md](./module.md)）· 首装失败已定位并修（A23：包根 `install.sh` 被判 legacy）。2026-10-19：13 条目，内置 `bin/chroot-distro`（GPLv3）+ 随包许可证。2026-10-28：**14 条目**（+`lib/errors.sh`）/ 自测 **24/24** |
+| **版本号分层（ADR-025）** | ✅ 2026-10-18：第 4 位 = 烘焙台账 `seq`（对着 `baked`，不对着 `floor`）· 三份真源各管一件事 · [tools/test-versioning.py](../tools/test-versioning.py) 25 条断言（含拒绝类） |
+| **版本闸门接线（ADR-026）** | ✅ 2026-10-18：`decide` 纯函数（22 条向量 · 5 实现 98/98）· `service.sh start` 前判定 · 低于 floor **回落 baked** · 新退出码 **50** · 壳契约 114 条（dash/mksh） |
+| **模块打包（引导器包）** | ✅ 2026-10-18：`tools/build-module.py` · 确定性 + 安装模拟 **23/23**（[docs/module.md](./module.md)）· 首装失败已定位并修（A23：包根 `install.sh` 被判 legacy）。2026-10-19：13 条目，内置 `bin/chroot-distro`（GPLv3）+ 随包许可证。2026-10-28：**14 条目**（+`lib/errors.sh`）/ 自测 **24/24** |
 | **vendor 基准线（ADR-027）** | ✅ 2026-10-19：chroot-distro 脚本原样 + GPLv3；DSH tarball + 616 包 shrinkwrap + **68,198 项** `tree.sha256`（两次独立安装树哈希相同；2026-10-28 随 rc.4 整份重做）；`tools/vendor-check.py` 进 CI；仓库 MIT / 组件 GPLv3 双声明 |
 | **payload（两层）** | ✅ 2026-10-19 首烘 / **2026-10-28 换 dsh 层**：`node-24.21.0.tar.gz` 60.4 MiB · `dsh-0.2.1-rc.4.tar.gz` 154.0 MiB（68,202 条目 / 63,045 文件 / sha256 `7c31ca6a…`）；两次独立安装树哈希相同；**真实归档离线自举 89 s → status ok (baked)**（[payload.md](./payload.md) §4） |
 | **P1 载体（sdk profile）** | ✅ **协议闭环**（2026-10-28，[ADR-028](./decisions.md)）：`dsh --profile sdk` 走 **stdio JSON-RPC** · `initialize`→`serverInfo` 全往返 **1221 ms** · 设备探针 `verify-sdk-protocol.sh` + CI 契约 `test-sdk-protocol.sh` **22 条**（dash；mksh 再 3 条） |
@@ -33,11 +33,11 @@
 
 0. ~~版本真源 / 生成器 / 占位收口~~ ✅ **已完成（2026-10-17）**：payload 的层 `sha256` 也已是真值（2026-10-19），
    现在生成走 `python3 tools/gen-version.py`（**不带 `--draft`**）；`--draft` 只在真的还有占位时当逃生口。
-1. ~~版本闸门：一张向量表 + 三份实现~~ ✅ **已完成（2026-10-17）**：[spec/gate-vectors.json](../spec/gate-vectors.json)（现 95 条向量）·
+1. ~~版本闸门：一张向量表 + 三份实现~~ ✅ **已完成（2026-10-17）**：[spec/gate-vectors.json](../spec/gate-vectors.json)（现 98 条向量）·
    Python / POSIX sh / Node 三实现逐条一致，`python3 tools/check-gate.py` 全绿；变异测试证明这道检查**会红**。
    真机自检脚本 [tools/verify-gate-device.sh](../tools/verify-gate-device.sh) 保留（真机 76/95 待按新版重跑）。
-2. ~~壳骨架（service.sh + dsh-ctl）~~ ✅ **已完成（2026-10-18）**：六条契约 + 两层 bootstrap + 版本闸门接线；契约 43 + 11 条（dash/mksh）。
-3. ~~模块打包（引导器 < 1 MB）~~ ✅ **已完成（2026-10-18）**：13 条目 · 安装模拟 22/22 · 当前 **1.0.2.2 / versionCode 4**（内置 chroot-distro，GPLv3 随包）。
+2. ~~壳骨架（service.sh + dsh-ctl）~~ ✅ **已完成（2026-10-18）**：六条契约 + 两层 bootstrap + 版本闸门接线；契约 114 + 11 条（dash/mksh）。
+3. ~~模块打包（引导器 < 1 MB）~~ ✅ **已完成（2026-10-18）**：13 条目 · 安装模拟 23/23 · 当前 **1.0.21.3 / versionCode 24**（内置 chroot-distro，GPLv3 随包）。
 4. ~~payload 首烘~~ ✅ **已完成（2026-10-19）**：Node **24.21.0** + pnpm **11.28.5** + DSH **0.2.0-rc.2**；
    两层 ≈177 MiB（解压 ≈741 MiB）；真实归档离线自举 **89 s**（26k 文件），`status` 报 `ok (baked)`。
 5. ~~P1 载体：`dsh --profile sdk` 的 stdio JSON-RPC~~ ✅ **已完成（2026-10-28，ADR-028）**：`initialize`→`serverInfo`
@@ -51,11 +51,11 @@
    三个坑写进 ADR-029：容器 `/dev` 是空的（`/dev/null` 竟是普通文件）、toybox 的只读 bind **静默失败**、`curl` 必须带超时。
 6.5 ~~报错表可判读：`dsh-ctl diag` 消费 `spec/errors.json`~~ ✅ **已完成（2026-10-28，ADR-030 实现补充）**：
    6 项只读证据 → 命中码 → 组合签名；`lib/errors.sh` 由 `gen-errors.py` **同源**烘出（设备上只有 mksh，JSON 吃不下）；
-   只读契约下 cgroup 搬家、目录创建、审计写入都不做（审计 #11）。契约测试 [tools/test-diag.sh](../tools/test-diag.sh)（**13 条**，dash / mksh 各一遍）已进门禁。
+   只读契约下 cgroup 搬家、目录创建、审计写入都不做（审计 #11）。契约测试 [tools/test-diag.sh](../tools/test-diag.sh)（**25 条**，dash / mksh 各一遍）已进门禁。
 7. ~~真机复验~~ ✅ **已完成（2026-10-29）**：刷模块 → 投递 payload（两层四个文件）→ `bootstrap --offline` →
    实测：`status` 全 ok → `DSH_RUNTIME=real start` 起在 pid 16647 / port 45017 → 带 token `http=200`、37,971 B、
    `<title>DeepSeek Harness</title>`；无 token 401；`dsh-ctl diag` 六项证据全 ✓（rc=0）；
-   只想验运行时而不动真数据，跑 `sh tools/verify-runtime.sh <rootfs> <node层> <dsh层>`（18 条断言）。
+   只想验运行时而不动真数据，跑 `sh tools/verify-runtime.sh <rootfs> <node层> <dsh层>`（17 条断言）。
 
 **一句话记住三条硬约束**：① 只做 `local` + `lan`，公网不碰；② 与 DSHA **并存但绝不共用 `DSH_HOME`**；③ 固件只抽**内核侧四件套**，永不整包刷、永不恢复 `data`。
 
@@ -88,15 +88,15 @@ DSH 换版本、容器运行时换实现、甚至内核被 OTA 覆盖回退 —�
 | 10 | [docs/versioning.md](./versioning.md) | **版本号与 module.prop 规范**（四位 version / versionCode / managedFeatures 真实语义 / 单一真源 / 命名分工） |
 | 11 | [docs/payload.md](./payload.md) | **payload 规范**：两层 / 四个文件 / 字段 / 确定性构建 / 五道校验链 |
 | 12 | [docs/module.md](./module.md) | **模块包规范**：包内布局 / 安装与开机路径 / 卸载策略 / 构建与自测 |
-| 13 | [docs/errors.md](./errors.md) | **报错与定位**：11 条错误码（分层命名）+ 4 个组合签名；真源 `spec/errors.json`，文档由脚本生成；`dsh-ctl diag` 可按签名直接判读 |
+| 13 | [docs/errors.md](./errors.md) | **报错与定位**：12 条错误码（分层命名）+ 4 个组合签名；真源 `spec/errors.json`，文档由脚本生成；`dsh-ctl diag` 可按签名直接判读 |
 | 13 | [baseline/manifest.example.json](../baseline/manifest.example.json) · [baseline/module.prop.example](../baseline/module.prop.example) | 闸门 manifest 模板、module.prop 生成结果、模块包钩子模板 |
 
 ---
 
-## 3. 决策地图（**是 26 条独立决策，不是排列组合**）
+## 3. 决策地图（**是 30 条独立决策，不是排列组合**）
 
 ```
-整个方案 = 26 条互不相关的决策，每条单独选（⑧a 是 ⑧ 的附属）
+整个方案 = 30 条互不相关的决策，每条单独选（⑧a 是 ⑧ 的附属）
 
 L0 内核     ① 阶段一不碰内核（原厂 6.1.141 + LKM）........ ✅ ADR-001
 L1 运行时   ② 容器用 chroot-distro 模块 ................. ✅ ADR-001

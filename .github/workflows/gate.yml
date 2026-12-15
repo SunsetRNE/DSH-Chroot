@@ -28,11 +28,17 @@ jobs:
       - name: 版本闸门三实现对照
         run: python3 tools/check-gate.py
 
-      # 产物与真源同步：payload 的 layer sha256 已是真值，必须用发布模式（任何占位都 exit 2）
+      # 产物与真源同步：payload 的 layer sha256 已是真值，必须用发布模式（任何占位都 exit 2）。
+      # 注意：build/ 不进仓库，所以这里只能「先生成再比对」——它查不出提交进来的文件有没有漂移；
+      # 真正会被提交的 update.json 在两种模式下都核对了，样例由下面一步把关（审计 #13）。
       - name: 生成产物并校验漂移
         run: |
           python3 tools/gen-version.py
           python3 tools/gen-version.py --check
+
+      # baseline/ 下的两份样例必须跟真源同步：module.prop.example 自称「逐字一致」，实际漂过三个版本
+      - name: 样例与真源同步
+        run: python3 tools/gen-version.py --check-examples
 
       # 版本真源契约：台账是第 4 位与 baked 的唯一来源（ADR-025）
       - name: 版本真源契约（台账 / 拒绝类断言）
@@ -44,9 +50,9 @@ jobs:
 
       # 模块包：< 1 MB、确定性；selftest 会模拟安装到临时 DSH_ROOT（ADR-024）
       - name: 模块打包 + 安装模拟
+        # 原来夹在中间的 --check 是空转：它比的是上一步刚写下的那个 zip（确定性由 --selftest 管）
         run: |
           python3 tools/build-module.py
-          python3 tools/build-module.py --check
           python3 tools/build-module.py --selftest
       # 真机自检脚本必须由 lib + spec 生成，不许手改
       - name: 设备自检脚本与源保持一致
@@ -64,7 +70,7 @@ jobs:
       - name: diag 判读契约测试（mksh）
         run: mksh tools/test-diag.sh
 
-      # 生成出来的单文件脚本本身也要能跑（dash + mksh 各跑一遍 76 条）
+      # 生成出来的单文件脚本本身也要能跑（dash + mksh 各跑一遍 98 条）
       - name: 单文件自检脚本可运行
         run: |
           dash tools/verify-gate-device.sh

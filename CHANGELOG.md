@@ -5,6 +5,7 @@
 ## v1.0.21.3（未发布）
 
 - **换层成功后清理旧层，磁盘不再只增（审计 #21）** —— `promote_layer` 每次换层留一份 `<层>.old`，`base/` 下还会多一棵不再被引用的 `dsh-<旧版本>`，失败的自举还会留下 `.staging-*`；三者从不清理，几轮升级就能把手机存储吃满。现在换层成功后清掉这三类，保留 active、manifest 的 baked 与换层前那一层（ADR-009 的回退目标仍然可用）。契约测试 11c。
+- 工具与文档（不进模块包，版本号不动）：**数字与样例漂移、CI 的 `--check` 空转（审计 #13）** —— 新增 `gen-version.py --check-examples`：它一上来就抓到 `baseline/manifest.example.json` 的 `baked` / `baked_seq` / `floor` 还停在 0.2.1-rc.4 / 2（抬基线时漏同步），已更正；`test-versioning.py` 加 5 条断言（20 → 25）。`gate.yml` 用上这一步，并去掉夹在「打包」与「自测」之间的 `build-module.py --check`（它比的是上一步刚写下的 zip）。文档里漂掉的数字按实测改齐：壳契约 49 → 114 条、diag 判读 14 → 25 条、打包自测 24/20 → 23 条、`RT_READY_TIMEOUT` 60 s → 45 s、错误 11 条 → 12 条、`verify-runtime.sh` 18 → 17 条、向量 95/76 → 98、决策 26 → 30 条。
 
 ## v1.0.20.3（未发布）
 

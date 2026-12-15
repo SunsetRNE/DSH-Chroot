@@ -81,6 +81,15 @@ class Case:
         p = subprocess.run(cmd, capture_output=True, text=True)
         return p.returncode, p.stdout, p.stderr
 
+    def run_examples(self, prop_example, template):
+        cmd = [sys.executable, GEN, "--draft",
+               "--env", self.env, "--dsh-env", self.dsh, "--ledger", self.led,
+               "--template", template, "--out", self.out,
+               "--update-json", os.path.join(self.dir, "no-update.json"),
+               "--prop-example", prop_example, "--check-examples"]
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        return p.returncode, p.stdout, p.stderr
+
     def read(self, name):
         with open(os.path.join(self.out, name), encoding="utf-8") as fh:
             return fh.read()
@@ -186,6 +195,44 @@ def main():
         fh.write("# tampered\n")
     rc, out, err = c.run(check_mode=True)
     check("--check：漂移返回 1", rc == 1, "rc=%d" % rc)
+    c.cleanup()
+
+    # 14) --check-examples：baseline/ 下的样例必须跟真源同步（审计 #13）
+    c = Case()
+    rc, out, err = c.run()
+    prop_ex = os.path.join(c.dir, "module.prop.example")
+    c._write(prop_ex, "# 注释头\n\n" + c.read("module.prop"))
+    tpl_path = os.path.join(c.dir, "manifest.example.json")
+    with open(TEMPLATE, encoding="utf-8") as fh:
+        tpl = json.load(fh)
+    tpl["module"].update({"id": "Test-Mod", "author": "Tester", "version": "1.2.3.1", "versionCode": 9})
+    tpl.update({"baked": "0.2.0-rc.1", "baked_seq": 1, "floor": "0.2.0-rc.1", "node_floor": "24.0.0"})
+    tpl.pop("recommended", None)
+    tpl["layers"] = {"base/node": "REPLACE_ME", "base/dsh-0.2.0-rc.1": "REPLACE_ME"}
+
+    def examples(mutate=None):
+        t = json.loads(json.dumps(tpl))
+        p = "# 注释头\n\n" + c.read("module.prop")
+        if mutate:
+            p = mutate(t, p) or p
+        c._write(tpl_path, json.dumps(t, ensure_ascii=False, indent=2) + "\n")
+        c._write(prop_ex, p)
+        return c.run_examples(prop_ex, tpl_path)
+
+    rc, out, err = examples()
+    check("--check-examples：样例与真源一致时返回 0", rc == 0, "rc=%d err=%s" % (rc, err.strip()[:160]))
+    rc, out, err = examples(lambda t, p: t["module"].update({"version": "1.2.3.0"}))
+    check("--check-examples：模板的 module.version 漂了 -> 1", rc == 1 and "module.version" in err,
+          "rc=%d err=%s" % (rc, err.strip()[:160]))
+    rc, out, err = examples(lambda t, p: t["layers"].update({"base/dsh-0.9.9": "REPLACE_ME"}))
+    check("--check-examples：layers 的键与 baked 不对应 -> 1", rc == 1 and "layers" in err,
+          "rc=%d err=%s" % (rc, err.strip()[:160]))
+    rc, out, err = examples(lambda t, p: t.update({"node_floor": "22.0.0"}))
+    check("--check-examples：node_floor 漂了 -> 1", rc == 1 and "node_floor" in err,
+          "rc=%d err=%s" % (rc, err.strip()[:160]))
+    rc, out, err = examples(lambda t, p: p.replace("version=1.2.3.1", "version=1.2.3.0"))
+    check("--check-examples：module.prop.example 漂了 -> 1", rc == 1 and "module.prop.example" in err,
+          "rc=%d err=%s" % (rc, err.strip()[:160]))
     c.cleanup()
 
     print()

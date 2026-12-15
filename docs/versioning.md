@@ -151,7 +151,7 @@ python3 tools/gen-version.py --check    # 只校验生成物是否与真源同�
 python3 tools/gen-version.py --draft    # 逃生口：真的还有未填项时只看草稿（payload sha256 已是真值，平时不用）
 ```
 
-**七条硬性行为**（已实测；[tools/test-versioning.py](../tools/test-versioning.py) 用 20 条断言守着）：
+**七条硬性行为**（已实测；[tools/test-versioning.py](../tools/test-versioning.py) 用 25 条断言守着）：
 
 1. **占位就报错退出**（exit 2），**绝不替你编造**版本号或名字；
 2. **占位检查是全文的**，不只看字段开头 —— `<账号>` 这种藏在 URL 中间的值、模板里的 `sha256:REPLACE_ME`、`待定` / `TBD` 都算（上一版只看 `startswith("<")`，会漏放 `UPDATE_JSON`）；
@@ -264,7 +264,7 @@ python3 tools/semver.py           # 只跑 Python 实现
 在真机上跑，首轮暴露了一个**方言坑**（mksh 里 `${s%%|*}` 返回空串，见 [pitfalls A20](./pitfalls.md)），修掉后设备与本机三端（mksh / dash / bash）
 一律 `RESULT ok 76/76`。`tools/check-gate.py` 现已自动纳入 mksh（装了就跑），CI 也会装 mksh 跑一遍。
 
-> ⚠️ 加了 decide 之后，自检脚本已扩到 **95 条**。本机 dash / mksh 均 **95/95**；**真机 95/95 待重跑**（上次真机证据是 76 条版本）。
+> ⚠️ 加了 decide 之后，自检脚本已扩到 **98 条**。本机 dash / mksh 均 **98/98**；**真机 98/98 待重跑**（上次真机证据是 76 条版本）。
 
 ```bash
 python3 tools/build-device-selftest.py           # 改完 lib 或 spec 后重新生成（CI 会校验没漂移）
@@ -330,8 +330,8 @@ verdict = ok | deny；safe_mode = 0 | 1
 
 ```bash
 # 编辑 baseline/bake-ledger.json，在 bakes 末尾追加：
-#   { "seq": 2, "baked": "0.2.1-rc.2", "date": "2026-10-20", "note": "上游 rc 修了 X" }
-python3 tools/gen-version.py            # version 第 4 位自动变成 2（当前补丁位下 → 1.0.2.2）
+#   { "seq": 4, "baked": "0.3.0-rc.3", "date": "2026-12-20", "note": "上游 rc 修了 X" }
+python3 tools/gen-version.py            # version 第 4 位自动变成 4（当前补丁位下 → 1.0.21.3.4）
 ```
 
 **回滚也记一条账**：把一份更旧的 DSH 重新烘进 payload 同样是一次烘焙 —— `seq` 继续 +1，`baked` 写回旧版本。
@@ -365,4 +365,4 @@ python3 tools/gen-version.py            # version 第 4 位自动变成 2（当�
 - 模块更新的**唯一**排序键是整数 `versionCode`（`update.json` 用它，生成器校验的是**相等**）。
 - `version`（四位）只给人看、给 `--check` 做**相等**比对；任何"谁更大"的判断都不许落在它上面。
 - 原因很具体：`1.0.0.10` 在字典序上**小于** `1.0.0.9` —— 第 10 次发版就会翻车。
-- DSH 版本之间的"谁更新"只走 §9 的 semver 闸门（三份实现 + 76 条向量）。
+- DSH 版本之间的"谁更新"只走 §9 的 semver 闸门（三份实现 + 98 条向量）。

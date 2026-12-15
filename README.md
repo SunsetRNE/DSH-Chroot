@@ -110,11 +110,11 @@ python3 tools/gen-version.py            # 从三个真源生成 build/（发布�
 python3 tools/build-module.py           # 打模块 zip（< 1 MB、确定性；见 docs/module.md）
 python3 tools/gen-errors.py --check     # 报错文档与真源一致（docs/errors.md 由 spec/errors.json 生成）
 
-dash tools/test-service.sh              # 壳的 49 条契约（退出码 / 挂载 / diag / 状态不许说谎）
-dash tools/test-diag.sh                 # 报错判读 14 条（证据 → 命中码 → 组合签名）
+dash tools/test-service.sh              # 壳的 114 条契约（退出码 / 挂载 / diag / 状态不许说谎）
+dash tools/test-diag.sh                 # 报错判读 25 条（证据 → 命中码 → 组合签名）
 dash tools/test-dsh-ctl.sh              # 公开入口 11 条（参数校验 / 审计 / 透传）
 dash tools/test-sdk-protocol.sh         # sdk profile 的 stdio JSON-RPC 握手（假 dsh 驱动，不联网）
-python3 tools/build-module.py --selftest # 打包 24 条（布局 / 权限 / 安装模拟 / 确定性）
+python3 tools/build-module.py --selftest # 打包 23 条（布局 / 权限 / 安装模拟 / 确定性）
 ```
 
 需要说明的一点：版本比较是本项目**唯一写错会静默出错**的地方 —— `"0.2.1-rc.1" < "0.2.0-rc.2"` 在字典序上成立，
