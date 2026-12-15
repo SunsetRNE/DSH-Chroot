@@ -167,6 +167,12 @@ def check_source(source_path):
             problems.append("缺少 vendor/dsh/tree.sha256")
         elif src.get("tree_manifest_sha256") and sha256_file(TREE_MANIFEST) != src["tree_manifest_sha256"]:
             problems.append("tree.sha256 自身的 sha256 与 SOURCE.json 不一致")
+        # 安装树基准（lockfile / tree.sha256）可以合法地落后于 tarball 的 version：
+        # 换基线时 tarball 先入库，安装树要等烘焙容器里重做。落后不是错误，但必须出声。
+        tree_ver = src.get("tree_baseline_version")
+        if tree_ver and tree_ver != version:
+            print("注意: 安装树基准（%s / %s）仍是 %s，当前 version 是 %s —— 待容器内重做（见 SOURCE.json 的 tree_pending）"
+                  % (src.get("lockfile"), src.get("tree_manifest"), tree_ver, version), file=sys.stderr)
 
     if problems:
         for p in problems:

@@ -2,16 +2,17 @@
 
 > 把 **DeepSeek Harness (DSH)** 装进 Android 的 root 模块 —— **真 chroot，不是 proot**。
 
-**状态：真机上跑通了（2026-10-29）** —— 模块包与 payload 都可用，`dsh web` 在 chroot 里起来并返回 200。
+**状态：0.2.1-rc.4 已在真机跑通（2026-10-29）** —— 模块包与 payload 都可用，`dsh web` 在 chroot 里起来并返回 200。
+**基线已抬到 DSH 0.3.0-rc.2 + Node 26.15.0（2026-12-16）**：payload 两层待重烘、真机待复验，下表的实测数字仍是 0.2.1-rc.4 的。
 **但还没有 Release**：安装要走「自己打包 + 自己投 payload」的路径（见 [安装](#安装)）。
 
 | 已验证 | 值 |
 |---|---|
 | 容器 | Ubuntu **24.04.3 LTS (noble)**，干净体积 105 MB |
-| 运行时 | Node **24.21.0** + pnpm **11.28.5**（payload 两层：60.43 MiB / 153.7 MiB） |
-| DSH | **0.2.1-rc.4**（烘焙台账 `seq=2`）；`start` 起在 `pid 22056` / `port 40537`（快照，每次启动端口不同） |
-| 端到端 | 无 token **401**；带 token **200 / 37,971 B / `<title>DeepSeek Harness</title>`** |
-| 自诊断 | `dsh-ctl diag` 六项证据全 ✓（`rc=0`） |
+| 运行时 | Node **26.15.0** + pnpm **11.28.5**（基线已抬，payload 两层待重烘；上一版 24.21.0 为 60.43 MiB / 153.7 MiB） |
+| DSH | **0.3.0-rc.2**（烘焙台账 `seq=3`，待重烘与复验）；上一版 0.2.1-rc.4（`seq=2`）`start` 起在 `pid 22056` / `port 40537`（快照，每次启动端口不同） |
+| 端到端 | 0.2.1-rc.4 实测：无 token **401**；带 token **200 / 37,971 B / `<title>DeepSeek Harness</title>`**；0.3.0-rc.2 待复验 |
+| 自诊断 | `dsh-ctl diag` 六项证据全 ✓（`rc=0`）—— 0.2.1-rc.4 的结果；0.3.0-rc.2 待复验 |
 
 > 这些数字来自一加 12 / Android 16 的实测，不是设计目标。换机型没有验证过。
 
@@ -56,8 +57,8 @@
 
 1. 拿到模块包 `DSH-Chroot-<version>.zip` —— 自己打：`python3 tools/build-module.py`
 2. 在 Root 管理器里刷入 → 重启
-3. **投递 payload**：把 `node-24.21.0.tar.gz`、`node.json`、`dsh-0.2.1-rc.4.tar.gz`、`dsh.json`
-   这四个文件放进 `/data/local/dsh/inbox/`，然后跑 `dsh-ctl bootstrap --offline`
+3. **投递 payload**：把 `node-26.15.0.tar.gz`、`node.json`、`dsh-0.3.0-rc.2.tar.gz`、`dsh.json`
+   这四个文件放进 `/data/local/dsh/inbox/`，然后跑 `dsh-ctl bootstrap --offline`（基线已抬，这四个文件要按新基线重烘）
 4. `DSH_RUNTIME=real dsh-ctl start` —— 端口与 token 写在 `run/dsh.json`（0600，token 不进日志）
 
 payload 不进 Release（压缩后 214 MiB）。来源只有两个：自己烘（[docs/payload.md](docs/payload.md)）
@@ -79,7 +80,7 @@ dsh-ctl diag        # 0=没发现已知问题 / 1=命中（给错误码 + 自证
 |---|---|
 | `id` | `Zodiac-Quill-Saga` |
 | `name` | `DSH Chroot` |
-| `version` | `1.0.4.2`（第 4 位 = 烘焙台账序号，`2` = 第 2 次烘焙 = DSH `0.2.1-rc.4`；见 [versioning §2](docs/versioning.md)） |
+| `version` | `1.0.4.3`（第 4 位 = 烘焙台账序号，`3` = 第 3 次烘焙 = DSH `0.3.0-rc.2`；见 [versioning §2](docs/versioning.md)） |
 
 为什么 id 与仓库名不一样 → [docs/versioning.md §8](docs/versioning.md)（"越少人看见的字段，越可以讲风格"）。
 

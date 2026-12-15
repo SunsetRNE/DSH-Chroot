@@ -15,6 +15,12 @@
       "baked": "0.2.1-rc.4",
       "date": "2026-10-28",
       "note": "P1（sdk profile / stdio JSON-RPC）定案后的基线抬升（ADR-028）。取 npm next 通道的 rc.4（ADR-022 只追 RC）；Node 对齐到 24.21.0（node 层不重烘，只换 dsh 层）；npm 11.19.0 + pnpm 11.28.5；npm 11 默认拦装脚本，必须显式 --allow-scripts=node-pty,koffi,protobufjs,@google/genai,@deepseek-ai/dsh-subprocess-local，否则层里 PTY 是死的。真机复验：PTY 双通道 OK（/dev/pts/0）、P1 握手 1252 ms。"
+    },
+    {
+      "seq": 3,
+      "baked": "0.3.0-rc.2",
+      "date": "2026-12-16",
+      "note": "抬到 npm next 通道的最新 RC（latest = next = 0.3.0-rc.2，2026-12-14 发布；ADR-022 只追 RC）。0.3.0-rc.2 的 package.json 首次带 engines（node ^24.22.3 || >=26.13.1），旧 node 层 24.21.0 不满足 → node 层同步抬到 26.15.0（自带 npm 11.21.3）并与 dsh 层一起重烘；pnpm 仍 11.28.5；floor 跟 baked。tarball 取自 registry.npmjs.org，sha1 与 dist.shasum、sha512 与 dist.integrity 对账（sha256 ea7632ce…bcf439）。payload 两层、安装树基准（shrinkwrap / tree.sha256）与真机复验待做。"
     }
   ]
 }

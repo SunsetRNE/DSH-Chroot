@@ -2,6 +2,24 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.4.3（未发布）
+
+- **基线抬升：DSH `0.2.1-rc.4` → `0.3.0-rc.2`，Node `24.21.0` → `26.15.0`，floor 跟 baked（2026-12-16）** —— 台账 `seq=3`，`version` 第 4 位随之 +1，`versionCode` 6 → 7
+  - 候选来自 npm `next` 通道（`latest` = `next` = `0.3.0-rc.2`，2026-12-14 发布；ADR-022 只追 RC）
+  - tarball 取自 registry.npmjs.org：sha1 与 `dist.shasum`、sha512 与 `dist.integrity` 逐一对上；
+    sha256 `ea7632ce…bcf439`（5,854,603 B / 837 条目）；vendor 的 tarball 与解包包体已替换，`NOTICE` 同步
+  - **`0.3.0-rc.2` 的 `package.json` 带 `engines`：`node ^24.22.3 || >=26.13.1`**，旧 node 层 24.21.0 不满足
+    → 这次 **node 层必须与 dsh 层一起重烘**（上次只换 dsh 层）；`NODE_FLOOR` 24.0.0 → 26.13.1
+  - Node 取官方 `node-v26.15.0-linux-arm64.tar.xz`（sha256 `9e5b85bc…fd30af`，包内 npm 11.21.3）；pnpm 仍 11.28.5
+  - 依赖树（只解析 lockfile，没装包、没跑安装脚本）：685 → 738 个包；带安装脚本的包仍是
+    `dsh-subprocess-local` / `koffi` / `node-pty` / `protobufjs` 四个，`--allow-scripts` 清单不变
+  - 载体契约在源码层核对过：`dsh-web-app@0.3.0-rc.2` 仍有 `--port` / `--host` / `--no-open` / `--trusted-host`，
+    `dsh-sdk-app` 仍带 `sdk-runtime` 标识（**不等于真机复验**）
+  - **待办（需要烘焙容器 / 真机）**：① 用 Node 26.15.0 重烘 node 层与 dsh 层，把两层 sha256 填回 `manifest.layers`
+    （现在是 `REPLACE_ME`，发布模式的 `gen-version.py` 会 exit 2 —— 这是有意的 fail-closed）
+    ② 重做安装树基准（`npm shrinkwrap` + `tree.sha256` + 第二次独立安装对账），替换 vendor 里仍是 rc.4 的那份
+    ③ 真机复验：PTY 双通道 · sdk 握手 · `dsh web` 启动行 · `dsh-ctl diag`
+
 ## v1.0.4.2（未发布）
 
 - **payload 重烘 + 真值同步（2026-10-29）** —— 原来的两层 tarball 已不在盘上，`manifest.layers` 却钉着旧字节

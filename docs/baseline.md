@@ -9,18 +9,18 @@
 | 组件 | 版本 | 为什么是它 | 状态 |
 |---|---|---|---|
 | 容器发行版 | **Ubuntu 24.04 LTS (noble) arm64** | DSHA 已验证的组合；`node-pty` 只有 glibc 预编译 | 【已验证】DSHA README 明示其离线 rootfs 是 Ubuntu 24.04 arm64 |
-| Node.js | **24.21.0（烘焙值）** | 官方 `linux-arm64` 二进制即 glibc，可完全 pin；与上游 `primary-runtime` pin 对齐（ADR-011） | 【已验证】官方 tarball sha256；`node -v` = v24.21.0；开发容器 24.19.0 只是验证环境 |
-| npm | 11.19.0（随 Node 24.21.0） | 只需用于一次性安装/升级 | 【已验证】`npm -v` = 11.19.0 |
+| Node.js | **26.15.0（烘焙值，待重烘）** | 官方 `linux-arm64` 二进制即 glibc，可完全 pin；0.3.0-rc.2 的 `engines` 要求 `^24.22.3 \|\| >=26.13.1`，取 26.x 的最新 | 【已验证】官方 tarball sha256 `9e5b85bc…fd30af`；**容器内实跑待做**（上一版 24.21.0 已实测） |
+| npm | 11.21.3（随 Node 26.15.0） | 只需用于一次性安装/升级 | 【已验证】Node 26.15.0 官方包内 `npm/package.json` |
 | pnpm | **11.28.5** | DSH **运行时真的在用 pnpm**；与上游 `packageManager` pin 对齐（10→11 横跨 `allowBuilds` / `strictDepBuilds` 语义） | 【已验证】registry sha512；`pnpm -v` = 11.28.5 |
-| DSH | **@deepseek-ai/dsh@0.2.1-rc.4**（baked = 台账 `seq=2`） | 壳内置的基线；DSHA 里跑的仍是 `0.2.0-rc.2`（并存，见 ADR-004） | 【已验证】`dsh --version` = `0.2.1-rc.4`；tag `dsh-v0.2.1-rc.4` / commit `504a01a9` |
+| DSH | **@deepseek-ai/dsh@0.3.0-rc.2**（baked = 台账 `seq=3`） | 壳内置的基线；DSHA 里跑的仍是 `0.2.0-rc.2`（并存，见 ADR-004） | 【已验证】tarball sha256 与 npm `dist.shasum` / `dist.integrity` 对账；tag `dsh-v0.3.0-rc.2` / commit `3c8592f5`；**`dsh --version` 待容器内实测** |
 | 容器运行时 | chroot-distro 模块（release 2.1.0 骨架 + main 分支脚本） | 原厂内核 + LKM 即可运行 | 【已验证】见 research §3.1 |
 | 容器路径 | `/data/local/chroot-distro/<distro>/` | chroot-distro 默认 | 【已验证】源码常量 |
 
 **pin 原则**：Node 与 pnpm 都**不要**用发行版仓库的版本（`apt install nodejs`），而是用官方二进制 / 独立包，
 理由是"烘焙基线必须可复现"——发行版仓库的版本会随 `apt upgrade` 漂移，而你的 floor 语义建立在一个确定版本上。
 
-> 注：DSH 的 `package.json` **没有 `engines` 字段**，Node 版本要求不会自动拦你**【已验证】**。
-> 所以 Node 版本要由**你的 manifest** 兜住（`node_floor`）。
+> 注：0.2.1-rc.4 的 `package.json` **没有 `engines` 字段**；**0.3.0-rc.2 起有了**：`node ^24.22.3 || >=26.13.1`**【已验证】**。
+> 烘焙值的 Node 版本仍要由**你的 manifest** 兜住（`node_floor` = 26.13.1）。
 
 ---
 
@@ -132,20 +132,23 @@ dsh-<baked>.tar.gz  + dsh.json      # @deepseek-ai/dsh 完整树 + bin wrapper
 ## 6. 复现步骤（2026-10-19 已按此烘出一版；产物见 payload.md §4）
 
 1. 建 Ubuntu 24.04 chroot（`chroot-distro install ubuntu` 选 noble）
-2. 容器内装 **Node 24.21.0**（官方 arm64 二进制）+ **pnpm 11.28.5**（上游 pin，见 ADR-011 决定 A.4；开发容器是 24.19.0 / 10.34.5，**不要照抄**）
-3. `npm i -g @deepseek-ai/dsh@0.2.1-rc.4 --prefix <stage> --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs`
+2. 容器内装 **Node 26.15.0**（官方 arm64 二进制）+ **pnpm 11.28.5**（上游 pin，见 ADR-011 决定 A.4；开发容器是 24.19.0 / 10.34.5，**不要照抄**）
+3. `npm i -g @deepseek-ai/dsh@0.3.0-rc.2 --prefix <stage> --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs`
    （`--allow-scripts` **不是可选项**：npm 11 默认拦装脚本，漏了就得到一棵没有 `node-pty`/`koffi` 二进制的树，而树哈希照样自洽）
-4. **验证四件事**（任何一条不过就不要继续）：
-   - [x] `node-pty` 能起 PTY（**✅ 2026-10 于 proot 容器实测通过**；chroot 里用 `tools/verify-pty.sh` 复验，本机真 chroot 拿到 `/dev/pts/4`）
-   - [x] `dsh --version` = `0.2.1-rc.4`（2026-10-28 在 Node 24.21.0 下实测）
-   - [x] **`dsh --profile sdk` 的 stdio JSON-RPC 握手**（**✅ 2026-10-28 真 chroot 实测**：`initialize`→`serverInfo`
+4. **验证四件事**（任何一条不过就不要继续；`[x]` 是上一版 0.2.1-rc.4 / Node 24.21.0 的记录，新基线要重跑）：
+   - [ ] `node-pty` 能起 PTY（上一版：2026-10 于 proot 容器实测通过；chroot 里用 `tools/verify-pty.sh` 复验，拿到 `/dev/pts/4`）
+   - [ ] `dsh --version` = `0.3.0-rc.2`（上一版 `0.2.1-rc.4` 于 2026-10-28 在 Node 24.21.0 下实测）
+   - [ ] **`dsh --profile sdk` 的 stdio JSON-RPC 握手**（上一版 2026-10-28 真 chroot 实测：`initialize`→`serverInfo`
      `deepseek-harness-sdk-runtime 0.0.1`，全往返 1221 ms；用 `tools/verify-sdk-protocol.sh` 复验 —— 见 [ADR-028](./decisions.md)）
-   - [x] `dsh web --port 0` 的端口从启动行读出（2026-10-16 实测 39895，见 [research §6.2](./research.md)）
+   - [ ] `dsh web --port 0` 的端口从启动行读出（上一版 2026-10-16 实测 39895，见 [research §6.2](./research.md)）
    - [ ] 容器内 DNS 与 TLS 正常（`/etc/resolv.conf`、CA bundle）
 
 > ✅ **已拍板（2026-10-28）**：baked 已抬到 `0.2.1-rc.4`（台账 `seq=2`），floor 同值；Node 仍 **24.21.0**（只换 dsh 层，node 层不重烘）。
 > P1 先在 Node 24.22.1 上测到 1221 ms，**对齐 Node 24.21.0 后复测 1252 ms**，`verify-sdk-protocol.sh` 原样通过。
 > 抬升后必须用 **1.0.2.2 的 payload**：rc.2 的旧层会被 floor 挡在闸门外（exit 50）。
+>
+> ⏳ **已拍板（2026-12-16）**：baked 抬到 `0.3.0-rc.2`（台账 `seq=3`），floor 同值；Node 抬到 **26.15.0** —— 0.3.0-rc.2 的
+> `engines`（`^24.22.3 || >=26.13.1`）旧 node 层不满足，**两层都要重烘**。上面四件事要在新基线上重跑一遍才算数。
 5. 打 payload：`tools/build-payload.py --kind node|dsh`（确定性 gzip；⛔ 不用 zstd，见 ADR-013 决定 C），每层出 `<kind>.json`（sha256 + size）
 6. 写壳（manifest + wrapper + dsh-update + service.sh + broker.py）
 7. 端到端：解包 → 校验 → 起 DSH → 壳发布端口 → 平板访问（记得 `--trusted-host`）

@@ -65,12 +65,15 @@ python3 tools/build-payload.py --verify build/dsh-0.2.1-rc.4.tar.gz --manifest b
 python3 tools/build-payload.py --selftest        # 两层各自：确定性 + 校验 + 篡改检测
 ```
 
-**本基线实际产物（node 层 2026-10-19 烘；dsh 层 2026-10-28 烘，随台账 `seq=2`）**：
+**上一版基线（台账 `seq=2`）的实际产物（node 层 2026-10-19 烘；dsh 层 2026-10-28 烘）**：
 
 | 层 | 归档 | 压缩后 | 解压后 | 内容 |
 |---|---|---|---|---|
 | node | `node-24.21.0.tar.gz` | 60.4 MiB | 227 MiB | Node 官方 tarball + pnpm 11.28.5 |
 | dsh | `dsh-0.2.1-rc.4.tar.gz` | 153.7 MiB | 752 MiB | 68,143 条目（干净 `npm i -g` 树 + `bin/dsh` wrapper） |
+
+> **台账 `seq=3`（2026-12-16，DSH 0.3.0-rc.2 + Node 26.15.0）的两层尚未重烘**：`node-26.15.0.tar.gz` 与
+> `dsh-0.3.0-rc.2.tar.gz` 烘好后，把 sha256 填回 `manifest.layers`（现在是 `REPLACE_ME`，发布模式的生成器会拒绝）。
 
 node 层独立重建两次字节相同；dsh 层同样做了两次独立 `npm i -g`（2026-10-28：rc.4，68,198 项树清单逐字节相同），tar 由该树确定性构建。
 
@@ -116,12 +119,12 @@ node 层独立重建两次字节相同；dsh 层同样做了两次独立 `npm i 
 
 | 组件 | 值 | 来源 / 校验 |
 |---|---|---|
-| Node | **24.21.0**（linux-arm64） | 官方 tarball，sha256 `724282c3…e5d5` |
-| npm | **11.19.0** | 随 Node 24.21.0 |
-| pnpm | **11.28.5** | npm registry，sha512 `SEVj0wtM…Nng==`；上游 `packageManager` pin |
+| Node | **26.15.0**（linux-arm64） | 官方 tarball，sha256 `9e5b85bc…fd30af`；0.3.0-rc.2 的 `engines` 要求 `^24.22.3 \|\| >=26.13.1` |
+| npm | **11.21.3** | 随 Node 26.15.0 |
+| pnpm | **11.28.5** | 不变（npm registry，sha512 `SEVj0wtM…Nng==`） |
 
 开发容器里是 Node 24.19.0 / pnpm 10.34.5（DSHA 自带）—— 那是**验证环境**，不是烘焙值。
-Node 24.x 的 ABI 在同一 major 内不变；`node-pty` 的 `linux-arm64` 预编译在 24.21.0 上已实测可 `pty.spawn`。
+`node-pty` 的 `linux-arm64` 预编译在 Node 24.21.0 上已实测可 `pty.spawn`；**Node 26.15.0 上待实测**（§6 的四件事之一）。
 
 **仍不包含**：
 
