@@ -168,6 +168,26 @@ run "PID 文件指向已死进程：start -> 0" 0 SVC_RUN start
 SVC_RUN stop >/dev/null 2>&1
 
 echo
+echo "== 3.6) 进程自己没了之后 stop：运行态文件照样要清（token 不能留在盘上）=="
+SVC_RUN start >/dev/null 2>&1
+kill -9 "$(cat "$T/run/dsh.pid")" 2>/dev/null
+sleep 1
+printf '{"schema":1,"port":45037,"token":"SECRET","pid":1,"runtime":"fake"}\n' >"$T/run/dsh.json"
+run_has "进程已死：stop -> 10" 10 "already stopped" SVC_RUN stop
+if [ ! -e "$T/run/dsh.json" ] && [ ! -e "$T/run/dsh.pid" ] && [ ! -e "$T/run/dsh.pid.stamp" ]; then
+    _ok "stop 清掉 dsh.json（含 token）与 pid 文件"
+else
+    _no "stop 清理" "$(ls "$T/run")"
+fi
+# real 运行时同理：没有进程时也要走卸载（这里没有真挂载，umount 失败被吞掉，回 10）
+_out=$(DSH_RUNTIME=real DSH_CONTAINER_ROOTFS="$T/notroot" sh "$SVC" stop 2>&1); _rc=$?
+if [ "$_rc" -eq 10 ]; then
+    _ok "real 运行时无进程：stop -> 10（走卸载路径）"
+else
+    _no "real 运行时无进程 stop" "rc=$_rc: $_out"
+fi
+
+echo
 echo "== 4) 环境钉死（契约②）"
 _out=$(HOME=/bogus PATH=/nonexistent "$SH_BIN" "$SVC" status 2>&1)
 if printf '%s' "$_out" | grep -q 'path      : /usr/local/sbin\|path      : /system/bin' \

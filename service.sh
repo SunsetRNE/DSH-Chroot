@@ -472,7 +472,19 @@ do_stop() {
         log "fault injected: stop 失败"; mark "STOP failed"; return 20
     fi
     if ! pid_alive; then
-        rm -f "$PID_FILE" "$PID_STAMP" 2>/dev/null || true
+        # 进程已经不在了（崩溃 / 被杀 / 重启后的残留）：挂载与运行态文件照样要清。
+        # 旧实现在这里直接回 10 —— 容器挂载会一直挂到下次 start，
+        # run/dsh.json 里的 token 也留在盘上。
+        _p=$(pid_of)
+        _rt=$(runtime_actual 2>/dev/null) || _rt=""
+        rm -f "$PID_FILE" "$PID_STAMP" "$RUN_DIR/dsh.json" 2>/dev/null || true
+        if [ -n "$_p" ] && [ -d "/proc/$_p" ]; then
+            # PID 被别的进程复用了：只清文件，不卸载挂载（容器若其实还在跑，卸载会把它挂空）
+            log "run/dsh.pid 指向的不是本壳起的进程（pid $_p）—— 只清运行态文件，不卸载挂载"
+        else
+            [ -n "$_rt" ] || _rt=$DSH_RUNTIME
+            [ "$_rt" = "real" ] && rt_mounts_down
+        fi
         log "already stopped"; mark "STOP already-stopped"; return 10
     fi
     runtime_stop || { log "stop 失败：仍有活跃实例"; mark "STOP failed"; return 20; }

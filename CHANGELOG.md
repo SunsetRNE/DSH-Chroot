@@ -4,6 +4,11 @@
 
 
 
+
+## v1.0.7.3（未发布）
+
+- **进程自己没了之后，`stop` 照样清干净（审计 #3）** —— 旧实现在 `pid_alive` 为假时直接回 10：容器挂载一直挂到下次 `start`，`run/dsh.json`（含 token）也留在盘上；`uninstall.sh` 走同一条路，卸载后挂载残留。现在先读出运行态、清 `dsh.json` 与 pid 文件，再按实际运行时卸载；PID 被别的进程复用时只清文件、不卸载。
+
 ## v1.0.6.3（未发布）
 
 - **PID 文件验身份：不再误判「已在跑」，也不再杀错进程（审计 #2）** —— `run/dsh.pid` 旁多落一份进程启动时刻（`dsh.pid.stamp`），`start` / `stop` / 失败回收都先核对它再动作。此前只做 `kill -0`：PID 被别的进程复用后，`start` 回 10「already running」（DSH 永不启动），`stop` 以 root 杀掉一个无关的进程组。旧版本起的实例没有 stamp，退回按 cmdline 认。
