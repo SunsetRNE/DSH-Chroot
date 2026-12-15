@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.13.3（未发布）
+
+- **diag 的「只读」现在是真的（审计 #11）** —— 原来在什么都没装的机器上跑一次 `diag`，`service.sh` 开头的 `mkdir -p` 会把 `state/ base/ inbox/ run/ log/` 全建出来，`dsh-ctl` 还会建 `run/ log/` 并往 `log/ctl.log` 写一条审计，`diag` 缺表时再往 `service.log` 追加一行。现在只读动词（`status` / `diag` / `logs` / `help`）与未知动词一个目录都不建；`dsh-ctl diag` 不建目录、不写审计、不搬 cgroup；`diag` 报错只打印不落盘。顺带修了设备 mksh 上的一个坑：mksh 的 heredoc 要在 `TMPDIR` 里建临时文件，建不出来整段静默变空（`diag` 命中区空着、结论照常打印）—— `lib/errors.sh` 改由生成器输出成不依赖临时文件的形式，只读动词也只在 `run/tmp` 现成时才导出 `TMPDIR`。契约测试：只读一条改成「首跑前后比内容指纹」+「DSH_ROOT 不存在时跑完不许建出目录」，另加「TMPDIR 不可用时命中区照样打得出来」。
+
 ## v1.0.12.3（未发布）
 
 - **「五道校验链」补齐：此前只实存 2.5 道（审计 #8）** —— ① 旁挂清单改为**强制**（缺 `node.json` / `dsh.json` 直接 exit 30，不再「没有清单就完全不校验」），并核对 `schema` / `layer`；② 新增归档内 `<kind>.meta.json` 与旁挂清单对账（`layer` / `version|baked` / `pnpm`）；`manifest.layers` 的比对也接上了（`guards.verify_layer_hashes`，`REPLACE_ME` 的开发包跳过并明说）；⑤ `start` 起 dsh 之前先在容器里跑一次 `dsh --version`，与层的版本不符就 exit 60。

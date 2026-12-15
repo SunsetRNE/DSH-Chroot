@@ -51,7 +51,7 @@
    三个坑写进 ADR-029：容器 `/dev` 是空的（`/dev/null` 竟是普通文件）、toybox 的只读 bind **静默失败**、`curl` 必须带超时。
 6.5 ~~报错表可判读：`dsh-ctl diag` 消费 `spec/errors.json`~~ ✅ **已完成（2026-10-28，ADR-030 实现补充）**：
    6 项只读证据 → 命中码 → 组合签名；`lib/errors.sh` 由 `gen-errors.py` **同源**烘出（设备上只有 mksh，JSON 吃不下）；
-   只读契约下连 cgroup 搬家都不做。契约测试 [tools/test-diag.sh](../tools/test-diag.sh)（**13 条**，dash / mksh 各一遍）已进门禁。
+   只读契约下 cgroup 搬家、目录创建、审计写入都不做（审计 #11）。契约测试 [tools/test-diag.sh](../tools/test-diag.sh)（**13 条**，dash / mksh 各一遍）已进门禁。
 7. ~~真机复验~~ ✅ **已完成（2026-10-29）**：刷模块 → 投递 payload（两层四个文件）→ `bootstrap --offline` →
    实测：`status` 全 ok → `DSH_RUNTIME=real start` 起在 pid 16647 / port 45017 → 带 token `http=200`、37,971 B、
    `<title>DeepSeek Harness</title>`；无 token 401；`dsh-ctl diag` 六项证据全 ✓（rc=0）；

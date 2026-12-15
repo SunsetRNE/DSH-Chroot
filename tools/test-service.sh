@@ -79,6 +79,16 @@ run_has "status 报 node: missing" 0 "node      : missing" SVC_RUN status
 run_has "无层时 start -> 30" 30 "未就绪" SVC_RUN start
 run "install 无参数 -> 30" 30 SVC_RUN install
 run "未知动词 -> 2" 2 SVC_RUN 不存在
+# 只读动词与未知动词：一个目录都不建（diag 的只读契约，审计 #11）
+_ro="$T/RO"
+for _v in status diag logs help 不存在; do
+    DSH_ROOT="$_ro" sh "$SVC" "$_v" >/dev/null 2>&1
+done
+if [ ! -e "$_ro" ]; then
+    _ok "status / diag / logs / help / 未知动词都不建目录"
+else
+    _no "只读动词建出了目录" "$(cd "$_ro" && find . | sort | tr '\n' ' ')"
+fi
 # 生产默认：不传 DSH_RUNTIME 时必须是 real（开机钩子就不传）
 _out=$( ( unset DSH_RUNTIME; sh "$SVC" status ) 2>&1 )
 if printf '%s' "$_out" | grep -q 'runtime   : real'; then

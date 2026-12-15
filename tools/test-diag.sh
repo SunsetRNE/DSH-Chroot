@@ -172,30 +172,60 @@ run_not "不许凭空给签名" 1 "SIG-" D "$T/E"
 X "$T/E"
 
 echo
-echo "== 5) diag 必须只读（跑两遍不能改坏现场） =="
+echo "== 5) diag 必须只读：跑完之后现场一个字节都不能变 =="
+# 5a) 现场齐的：首跑前后比**内容指纹**。只看目录结构测不出「往 service.log 里添一行」。
+#     （旧版这条是「跑两遍比 find」：目录早就建好了、diag 也不写日志，怎么测都过。）
 mk_good "$T/F"
 S "$T/F"
+_fp() { (cd "$1" && find . \( -type f -o -type l \) -exec cksum {} \; 2>/dev/null | sort); }
+_before=$(_fp "$T/F")
 D "$T/F" >/dev/null 2>&1
-_before=$(cd "$T/F" && find . | sort)
-D "$T/F" >/dev/null 2>&1
-_after=$(cd "$T/F" && find . | sort)
+_after=$(_fp "$T/F")
 if [ "$_before" = "$_after" ]; then
-    _ok "两遍 diag 后目录结构不变"
+    _ok "首跑前后内容指纹一致（没追加日志、没改文件）"
 else
-    _no "diag 改动了现场" "before/after 不一致"
+    _no "diag 改动了现场" "$(printf '%s\n---\n%s\n' "$_before" "$_after" | head -n 8)"
 fi
 X "$T/F"
+# 5b) 什么都没装（DSH_ROOT 不存在）：diag 跑完不许把目录树建出来
+D "$T/NOPE" >/dev/null 2>&1
+if [ ! -e "$T/NOPE" ]; then
+    _ok "DSH_ROOT 不存在时，diag 不建任何目录"
+else
+    _no "diag 建出了目录树" "$(cd "$T/NOPE" && find . | sort | tr '\n' ' ')"
+fi
 
 echo
 echo "== 6) 公开入口：dsh-ctl diag 应该透传，且不掺 cgroup 搬家噪声 =="
 run_has "dsh-ctl diag 透传（SIG-MISSING）" 1 "SIG-MISSING" env DSH_ROOT="$T/A" sh "$CTL" diag
 run_not "诊断不该打印 cgroup 搬家" 1 "cgroup" env DSH_ROOT="$T/A" sh "$CTL" diag
+# 入口这层也不许留痕：不建 run/ log/、不写 ctl.log
+env DSH_ROOT="$T/NOPE2" sh "$CTL" diag >/dev/null 2>&1
+if [ ! -e "$T/NOPE2" ]; then
+    _ok "dsh-ctl diag 不建目录、不写审计"
+else
+    _no "dsh-ctl diag 留了痕" "$(cd "$T/NOPE2" && find . | sort | tr '\n' ' ')"
+fi
 
 echo
 echo '== 7) 表缺失：必须明确说「判不了」（rc=2），而不是静默放过 =='
 mkdir -p "$T/G/bin" "$T/G/root"
 cp "$SVC" "$T/G/bin/service.sh"
 run_has "缺 lib/errors.sh -> rc=2" 2 "no-table" env DSH_ROOT="$T/G/root" sh "$T/G/bin/service.sh" diag
+if [ -z "$(ls -A "$T/G/root" 2>/dev/null)" ]; then
+    _ok "缺表报错也不留痕（DSH_ROOT 里一个文件都没有）"
+else
+    _no "缺表报错时建了目录" "$(cd "$T/G/root" && find . | sort | tr '\n' ' ')"
+fi
+
+echo
+echo '== 8) 临时目录不可用时也要能判读（mksh 的 heredoc 会在 TMPDIR 里建临时文件，建不出来整段变空） =='
+_out=$(TMPDIR=/nonexistent-dir-xyz DSH_ROOT="$T/A" sh "$SVC" diag 2>&1); _rc=$?
+if [ "$_rc" -eq 1 ] && has "$_out" "SIG-MISSING" && has "$_out" "E-L3S-PAY-001"; then
+    _ok "TMPDIR 不可用时命中区照样打得出来"
+else
+    _no "TMPDIR 不可用时命中区空了" "rc=$_rc: $_out"
+fi
 
 echo
 echo "== 结论 =="

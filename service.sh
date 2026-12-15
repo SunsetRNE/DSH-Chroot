@@ -50,8 +50,23 @@ NODE_DIR="$BASE_DIR/node"
 DSH_RUNTIME=${DSH_RUNTIME:-real}
 DSH_FAULT=${DSH_FAULT:-}
 
-mkdir -p "$STATE_DIR" "$BASE_DIR" "$INBOX_DIR" "$RUN_DIR" "$LOG_DIR" "$RUN_DIR/tmp" 2>/dev/null || true
-TMPDIR="$RUN_DIR/tmp"; HOME="$RUN_DIR"; export TMPDIR HOME
+# 只读动词（status / diag / logs / help）和未知动词一个目录都不建：
+# diag 的契约是只读（ADR-030）—— 在「什么都没装」的机器上跑一遍也不该留下任何东西（审计 #11）。
+# TMPDIR 指向的目录此时可能还不存在；这几个动词只用 cat / sed / grep，不落临时文件。
+case ${1:-} in
+    boot|start|stop|restart|bootstrap|install)
+        mkdir -p "$STATE_DIR" "$BASE_DIR" "$INBOX_DIR" "$RUN_DIR" "$LOG_DIR" "$RUN_DIR/tmp" 2>/dev/null || true
+        TMPDIR="$RUN_DIR/tmp"; HOME="$RUN_DIR"; export TMPDIR HOME ;;
+    *)
+        # TMPDIR 只在目录现成时才指向它：指着一个不存在的目录，
+        # mksh 的 heredoc 这类要临时文件的工具会静默失败（设备实测：命中区空着、结论照常打印）。
+        if [ -d "$RUN_DIR/tmp" ]; then
+            TMPDIR="$RUN_DIR/tmp"; export TMPDIR
+        else
+            unset TMPDIR
+        fi
+        HOME="$RUN_DIR"; export HOME ;;
+esac
 
 # 版本闸门的两件输入：manifest 与库。先找模块域（运行时 / 测试缝），再找脚本同级（仓库里跑）
 MANIFEST_FILE=""
@@ -69,6 +84,8 @@ log() {
     printf '%s\n' "$*"
 }
 mark() { printf 'DSH_SERVICE_%s\n' "$*"; }
+# 只打印、不落盘：给只读动词用（diag 报错时不能往 service.log 里添一行）
+say() { printf '%s\n' "$*"; }
 
 pid_of() { cat "$PID_FILE" 2>/dev/null; }
 
@@ -856,13 +873,13 @@ do_diag() {
         [ -f "$_cand" ] && { _lib=$_cand; break; }
     done
     if [ -z "$_lib" ]; then
-        log "diag: 找不到 lib/errors.sh（模块装坏了？）"
+        say "diag: 找不到 lib/errors.sh（模块装坏了？）"
         mark "DIAG no-table"
         return 2
     fi
     . "$_lib"
     if ! command -v emit_errors >/dev/null 2>&1; then
-        log "diag: lib/errors.sh 是旧格式（没有 emit_errors）——重新生成"
+        say "diag: lib/errors.sh 是旧格式（没有 emit_errors）——重新生成"
         mark "DIAG no-table"
         return 2
     fi
