@@ -74,6 +74,13 @@ run_has "status 报 node: missing" 0 "node      : missing" SVC_RUN status
 run_has "无层时 start -> 30" 30 "未就绪" SVC_RUN start
 run "install 无参数 -> 30" 30 SVC_RUN install
 run "未知动词 -> 2" 2 SVC_RUN 不存在
+# 生产默认：不传 DSH_RUNTIME 时必须是 real（开机钩子就不传）
+_out=$( ( unset DSH_RUNTIME; sh "$SVC" status ) 2>&1 )
+if printf '%s' "$_out" | grep -q 'runtime   : real'; then
+    _ok "不传 DSH_RUNTIME 时默认 real"
+else
+    _no "默认运行时应为 real" "$_out"
+fi
 # 回归：测试缝变量在真机上不存在，set -u 下也必须能跑（曾把 ${DSH_PATH_OVERRIDE:-} 写成字面量 @@{...}）
 _out=$( ( unset DSH_PATH_OVERRIDE; "$SH_BIN" "$SVC" help ) 2>&1 ); _rc=$?
 if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q 'DSH_SERVICE_HELP'; then
@@ -283,6 +290,34 @@ mkdir -p "$T/run" 2>/dev/null || true
 printf '{"schema":1,"port":1,"runtime":"real"}\n' >"$T/run/dsh.json"
 run_has "配置与实际不一致时两个都报" 0 "（run/dsh.json: real）" SVC_RUN status
 rm -f "$T/run/dsh.json"
+
+echo
+echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="
+# 按 customize.sh 的结果把壳落到 DSH_ROOT，再原样跑模块的开机钩子
+T2=$(mktemp -d /tmp/dsh-boot.XXXXXX)
+PKG2=$(mktemp -d /tmp/dsh-pkg2.XXXXXX)
+make_layer node 24.19.0 "$PKG2"
+make_layer dsh 0.2.0-rc.2 "$PKG2"
+mkdir -p "$T2/lib"
+cp "$SVC" "$T2/service.sh"
+cp "$ROOT/lib/semver-gate.sh" "$ROOT/lib/errors.sh" "$T2/lib/"
+printf '{"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2"}\n' >"$T2/manifest.json"
+for f in node-24.19.0.tar.gz node.json dsh-0.2.0-rc.2.tar.gz dsh.json; do
+    DSH_ROOT="$T2" sh "$SVC" install "$PKG2/$f" >/dev/null 2>&1
+done
+DSH_ROOT="$T2" sh "$SVC" bootstrap --offline >/dev/null 2>&1
+_out=$( ( unset DSH_RUNTIME; DSH_ROOT="$T2" DSH_CONTAINER_ROOTFS=/nonexistent-rootfs sh "$ROOT/baseline/module/service.sh" ) 2>&1 ); _rc=$?
+if [ "$_rc" -eq 60 ] && printf '%s' "$_out" | grep -q 'rootfs 不存在'; then
+    _ok "开机钩子默认走 real（rootfs 缺失 -> 60）"
+else
+    _no "开机钩子默认 real" "rc=$_rc: $_out"
+fi
+if pgrep -f "sleep 600" >/dev/null 2>&1; then
+    _no "开机路径不该起 fake 的 sleep 600" "有残留"
+else
+    _ok "开机路径没有起 fake 进程"
+fi
+rm -rf "$T2" "$PKG2" 2>/dev/null || true
 
 echo
 printf '结果: %d 通过 / %d 失败\n' "$PASS" "$FAIL"

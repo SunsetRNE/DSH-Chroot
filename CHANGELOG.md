@@ -2,6 +2,11 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+
+## v1.0.5.3（未发布）
+
+- **开机路径默认走 real 运行时（审计 #1）** —— `DSH_RUNTIME` 默认值由 `fake` 改成 `real`。此前开机钩子不传这个变量，开机后起的是测试缝里的 `sleep 600`，`status` 却报 running、`diag` 回 rc=0，README 写的「随开机自启」并不成立。现在不传 = 真容器；`fake` 只在测试里显式给，拼错的值直接报错不猜。
+
 ## v1.0.4.3（未发布）
 
 - **基线抬升：DSH `0.2.1-rc.4` → `0.3.0-rc.2`，Node `24.21.0` → `26.15.0`，floor 跟 baked（2026-12-16）** —— 台账 `seq=3`，`version` 第 4 位随之 +1，`versionCode` 6 → 7

@@ -19,6 +19,7 @@
 #   inbox/                 node-<ver>.tar.gz + node.json · dsh-<baked>.tar.gz + dsh.json
 #
 # 测试缝（只给 tools/test-service.sh 用）: DSH_ROOT / DSH_RUNTIME=fake / DSH_FAULT=stop|switch
+# DSH_RUNTIME 默认 real（生产路径）；fake 只在测试里显式给 —— 开机钩子不传任何变量。
 
 exec 0</dev/null
 set -u
@@ -45,7 +46,7 @@ PID_FILE="$RUN_DIR/dsh.pid"
 BOOT_FILE="$RUN_DIR/bootstrap.json"
 LOG_FILE="$LOG_DIR/service.log"
 NODE_DIR="$BASE_DIR/node"
-DSH_RUNTIME=${DSH_RUNTIME:-fake}
+DSH_RUNTIME=${DSH_RUNTIME:-real}
 DSH_FAULT=${DSH_FAULT:-}
 
 mkdir -p "$STATE_DIR" "$BASE_DIR" "$INBOX_DIR" "$RUN_DIR" "$LOG_DIR" "$RUN_DIR/tmp" 2>/dev/null || true
@@ -382,12 +383,20 @@ rt_real_start() {
 }
 
 runtime_start() {
-    if [ "$DSH_RUNTIME" = "fake" ]; then
-        setsid sleep 600 >/dev/null 2>&1 &
-        echo $! >"$PID_FILE"
-        return 0
-    fi
-    rt_real_start
+    case $DSH_RUNTIME in
+        real) rt_real_start ;;
+        fake)
+            # 测试缝：不起容器，只占一个进程位
+            setsid sleep 600 >/dev/null 2>&1 &
+            echo $! >"$PID_FILE"
+            return 0
+            ;;
+        *)
+            # 拼错就直说，不猜：以前任何非 fake 的值都会掉进 real
+            log "runtime: 不认识的 DSH_RUNTIME=$DSH_RUNTIME（只认 real / fake）"
+            return 1
+            ;;
+    esac
 }
 
 runtime_stop() {
