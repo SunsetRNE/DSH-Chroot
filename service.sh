@@ -828,6 +828,27 @@ layer_meta_check() { # $1=kind $2=tarball $3=旁挂清单 -> 0 一致 / 1 不一
     return 0
 }
 
+# 旧层清理（审计 #21）：每换一次层，promote_layer 就留一份 <层>.old，base/ 下还会多一棵不再被引用的
+# dsh-<旧版本> —— 手机上几轮升级就能把磁盘吃满。只在换层**成功**后清，保留三样：
+#   active（刚装的）· manifest 的 baked（闸门回落的目标）· 换层前那一层（ADR-009 的回退目标）。
+# 此刻实例已按契约④停下，旧层上不会有挂载。
+prune_layers() { # $1=换层前的 active（可空）
+    _pl_cur=$(active_layer 2>/dev/null || true)
+    _pl_baked=""
+    [ -n "$MANIFEST_FILE" ] && _pl_baked=$(json_field "$MANIFEST_FILE" baked)
+    _pl_prev=${1:-}
+    for _pl_d in "$BASE_DIR"/dsh-* "$BASE_DIR"/*.old "$BASE_DIR"/.staging-*; do
+        [ -e "$_pl_d" ] || continue
+        _pl_n=${_pl_d##*/}
+        case $_pl_n in
+            "dsh-$_pl_cur"|"dsh-$_pl_baked"|"dsh-$_pl_prev") continue ;;
+        esac
+        rm -rf "$_pl_d" 2>/dev/null || true
+        log "清理旧层：$_pl_n"
+    done
+    return 0
+}
+
 do_bootstrap() {
     _offline=0
     for a in "$@"; do [ "$a" = "--offline" ] && _offline=1; done
@@ -939,6 +960,9 @@ do_bootstrap() {
         fi
     fi
 
+    # 换层前那一层：清理时要留着当回退目标
+    _prev_layer=$(active_layer 2>/dev/null || true)
+
     # --- DSH 层 ---
     boot_write running unpacking 80 "" "$_ver"
     _sd="$BASE_DIR/.staging-dsh-$_ver"
@@ -957,6 +981,7 @@ do_bootstrap() {
     fi
 
     boot_write ready ready 100 "" "$_ver"
+    prune_layers "$_prev_layer"
     log "bootstrap 完成：node=$_node_ver dsh=$_ver"
     mark "BOOTSTRAP ok"; return 0
 }

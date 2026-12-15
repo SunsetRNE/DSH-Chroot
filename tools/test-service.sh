@@ -631,6 +631,26 @@ else
 fi
 
 echo
+echo "== 11c) 旧层清理：.old、staging 残留、更早的层都删；active / baked / 换层前那一层留着（审计 #21） =="
+mkdir -p "$T/base/dsh-0.1.0-rc.1" "$T/base/dsh-0.2.1-rc.2.old" "$T/base/.staging-dsh-0.1.9"
+printf '{"layer":"dsh","version":"0.1.0-rc.1"}\n' >"$T/base/dsh-0.1.0-rc.1/.layer"
+make_layer dsh 0.4.0-rc.1 "$PKG"
+SVC_RUN install "$PKG/dsh-0.4.0-rc.1.tar.gz" >/dev/null 2>&1
+SVC_RUN install "$PKG/dsh.json" >/dev/null 2>&1
+run "换到 0.4.0-rc.1 -> 0" 0 SVC_RUN bootstrap --offline
+if [ ! -e "$T/base/dsh-0.1.0-rc.1" ] && [ ! -e "$T/base/dsh-0.2.1-rc.2.old" ] && [ ! -e "$T/base/.staging-dsh-0.1.9" ]; then
+    _ok "更早的层 / .old / staging 残留都清了"
+else
+    _no "旧层没清" "$(ls -A "$T/base" | tr '\n' ' ')"
+fi
+if [ "$(cat "$T/active" 2>/dev/null)" = "0.4.0-rc.1" ] && [ -d "$T/base/dsh-0.4.0-rc.1" ] \
+   && [ -d "$T/base/dsh-0.2.1-rc.2" ] && [ -d "$T/base/dsh-0.2.0-rc.2" ] && [ -d "$T/base/node" ]; then
+    _ok "active / 换层前那一层 / manifest 的 baked / node 层都留着"
+else
+    _no "该留的层被删了" "active=$(cat "$T/active" 2>/dev/null)；base: $(ls -A "$T/base" | tr '\n' ' ')"
+fi
+
+echo
 echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="
 # 按 customize.sh 的结果把壳落到 DSH_ROOT，再原样跑模块的开机钩子
 T2=$(mktemp -d /tmp/dsh-boot.XXXXXX)

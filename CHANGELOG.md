@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.21.3（未发布）
+
+- **换层成功后清理旧层，磁盘不再只增（审计 #21）** —— `promote_layer` 每次换层留一份 `<层>.old`，`base/` 下还会多一棵不再被引用的 `dsh-<旧版本>`，失败的自举还会留下 `.staging-*`；三者从不清理，几轮升级就能把手机存储吃满。现在换层成功后清掉这三类，保留 active、manifest 的 baked 与换层前那一层（ADR-009 的回退目标仍然可用）。契约测试 11c。
+
 ## v1.0.20.3（未发布）
 
 - **探针只在宿主路径下成立——写进表头与文档（审计 #20）** —— `lib/errors.sh` 第一行的探针 `grep ' /data ' /proc/mounts` 只在宿主上成立：容器里的 `/proc/mounts` 与 `/data` 和宿主不是一回事。ADR-030 决定 A 写「六字段」却列了八个。现在 `docs/errors.md` 的「怎么用」加第 5 条、`lib/errors.sh` 头注加 ③，ADR-030 改成「八字段」。
