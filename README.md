@@ -62,8 +62,9 @@
 4. `DSH_RUNTIME=real dsh-ctl start` —— 端口与 token 写在 `run/dsh.json`（0600，token 不进日志）
 
 payload 不进 Release（压缩后 214 MiB）。来源只有两个：自己烘（[docs/payload.md](docs/payload.md)）
-或从别处拷这四个文件。**哈希要与 `manifest.json` 的 `layers` 对得上**——目前运行时还没强制校验
-（`guards.verify_layer_hashes` 未接线），但真值与实物不符就是隐患，别把它当"反正能用"。
+或从别处拷这四个文件。**四个文件必须成套**：运行时按 [payload.md §5](docs/payload.md) 的校验链强制核对 ——
+旁挂清单的 sha256、归档内 meta 与清单一致、`manifest.json` 的 `layers`（`guards.verify_layer_hashes`；
+开发包里还是 `REPLACE_ME` 时跳过这一比对并明说），任何一项不符都 exit 30。
 
 卡住了先跑一条命令，别猜是哪一层：
 

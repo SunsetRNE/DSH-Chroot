@@ -105,7 +105,7 @@ python3 tools/build-module.py --selftest  # 20 条断言
 
 1. `update-binary`（恢复模式路径）**未在真机验证**；管理器安装不经过它。它是为了让包保持标准模块格式。
 2. payload 未投递时 `base/node` / `base/dsh-<baked>` 不存在 —— 模块能装、能 `status`，但 `start` 会因缺层报 `30`（**这是期望行为**）。
-   `manifest.layers` 自 **1.0.1.1** 起已是真实 sha256；运行时的层哈希校验（`guards.verify_layer_hashes`）尚未接线。
+   `manifest.layers` 自 **1.0.1.1** 起已是真实 sha256；运行时的层哈希校验（`guards.verify_layer_hashes`）自 **1.0.12.3** 起接线（见 [payload.md §5](./payload.md)）。
 3. 模块 `id` 发布后不可改（[versioning §8](./versioning.md)）。
 4. 包根出现 `install.sh` 会被判成 legacy 模块（A23）—— `build-module.py` 与 `--selftest` 都会拦。
 5. 包内 `bin/chroot-distro` 是 **GPLv3** 组件（许可证全文与来源随包携带）；本仓库其余代码是 MIT。

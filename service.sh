@@ -127,12 +127,16 @@ boot_write() {
         "$1" "$2" "$3" "$4" "$_p5" >"$BOOT_FILE" 2>/dev/null || true
 }
 
-json_field() { # $1=file $2=key
-    sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$1" 2>/dev/null | head -n1
+json_field() { # $1=file $2=key（用 # 作分隔符：manifest.layers 的键里有 /）
+    sed -n "s#.*\"$2\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*#\\1#p" "$1" 2>/dev/null | head -n1
 }
 
 json_num() { # $1=file $2=key —— 取数字字段（json_field 只认带引号的值）
-    sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$1" 2>/dev/null | head -n1
+    sed -n "s#.*\"$2\"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*#\\1#p" "$1" 2>/dev/null | head -n1
+}
+
+json_bool() { # $1=file $2=key —— 取 true/false（不带引号，json_field 认不出）
+    sed -n "s#.*\"$2\"[[:space:]]*:[[:space:]]*true.*#true#p;s#.*\"$2\"[[:space:]]*:[[:space:]]*false.*#false#p" "$1" 2>/dev/null | head -n1
 }
 
 first_match() { # $1=glob -> 第一个真实存在的文件
@@ -227,6 +231,7 @@ RT_NODE=$RT_ROOT/node
 RT_DSH=$RT_ROOT/current
 RT_HOME_IN=/root/.dsh
 RT_READY_TIMEOUT=${RT_READY_TIMEOUT:-45}
+RT_VERIFY_TIMEOUT=${RT_VERIFY_TIMEOUT:-30}     # 容器内 dsh --version 对账的超时
 DSH_HOME_HOST="$DSH_ROOT/data/.dsh"
 
 rt_container_rootfs() {
@@ -399,6 +404,19 @@ rt_real_start() {
     _dshlog="$LOG_DIR/dsh.log"
     : >"$_dshlog" 2>/dev/null || true
     chmod 600 "$_dshlog" 2>/dev/null || true
+
+    # 校验链⑤：跑起来的那个东西是不是它 —— 容器内 dsh --version 必须等于这一层的版本。
+    # payload.md §5 说这是「最重要、也最容易跳过」的一道：之前从没做过。
+    _want_ver=$(json_field "$(dsh_dir_of "$_layer")/.layer" version)
+    _got_ver=$(timeout "$RT_VERIFY_TIMEOUT" chroot "$_r" /usr/bin/env -i \
+        PATH="$RT_NODE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        HOME=/root DSH_HOME="$RT_HOME_IN" \
+        "$RT_DSH/bin/dsh" --version 2>>"$_dshlog" | head -n1 | tr -d ' \r')
+    _got_ver=${_got_ver#v}
+    if [ "$_got_ver" != "$_want_ver" ]; then
+        rt_fail "容器内 dsh --version = ${_got_ver:-空}，与层版本 ${_want_ver:-空} 不符（看 $LOG_DIR/dsh.log）"
+        return 1
+    fi
 
     # pid 与启动时刻都由子 shell 自己写（setsid 可能会 fork，$! 不一定等于 dsh 的 pid）；
     # 启动时刻在 exec 之前取，exec 之后 pid 与 starttime 都不变
@@ -597,6 +615,67 @@ install_node_layer() { # $1=tarball $2=版本 $3=sha256（写进 .layer，下次
     promote_layer "$_sn" "$NODE_DIR"
 }
 
+# 校验链①：旁挂清单必须存在、schema/layer 要认得、sha256 要对得上。
+# 缺清单就等于不校验 —— 不放行（原来没有清单时直接跳过校验）。
+verify_sidecar() { # $1=kind(node|dsh) $2=tarball $3=实际 sha256 -> 0 通过 / 1 失败
+    _vk=$1; _vt=$2; _vs=$3
+    _vj="$INBOX_DIR/$_vk.json"
+    if [ ! -f "$_vj" ]; then
+        boot_write failed verifying 40 "manifest-missing" ""
+        log "$_vk 层缺旁挂清单 $_vj —— 没有它就无从校验，不放行"
+        return 1
+    fi
+    _vschema=$(json_num "$_vj" schema)
+    _vlayer=$(json_field "$_vj" layer)
+    if [ "$_vschema" != "1" ] || [ "$_vlayer" != "$_vk" ]; then
+        boot_write failed verifying 40 "manifest-invalid" ""
+        log "$_vk 层旁挂清单不认识：schema=${_vschema:-空} layer=${_vlayer:-空}（要 schema=1 layer=$_vk）"
+        return 1
+    fi
+    _vwant=$(json_field "$_vj" sha256)
+    if [ -z "$_vwant" ] || [ "$_vwant" != "$_vs" ]; then
+        boot_write failed verifying 40 "sha256-mismatch" ""
+        log "$_vk 层校验失败：期望 ${_vwant:-空} 实得 ${_vs:-无}"
+        return 1
+    fi
+    return 0
+}
+
+# 校验链②：归档内 <kind>.meta.json 要与旁挂清单对得上（schema / layer / version|baked / pnpm）。
+# 只取 meta 这一个成员，不解整包。
+layer_meta_check() { # $1=kind $2=tarball $3=旁挂清单 -> 0 一致 / 1 不一致
+    _uk=$1; _ut=$2; _uj=$3
+    _us="$RUN_DIR/tmp/.meta-$_uk"
+    rm -rf "$_us" 2>/dev/null || true
+    mkdir -p "$_us" 2>/dev/null || true
+    _umn=$(tar -tzf "$_ut" 2>/dev/null | grep -E "(^|/)$_uk\.meta\.json\$" | head -n1)
+    if [ -z "$_umn" ] || ! tar -xzf "$_ut" -C "$_us" "$_umn" 2>/dev/null; then
+        log "$_uk 层归档里没有 $_uk.meta.json —— 无从与旁挂清单对账"
+        rm -rf "$_us" 2>/dev/null || true
+        return 1
+    fi
+    _um="$_us/$_umn"
+    if [ "$(json_num "$_um" schema)" != "1" ] || [ "$(json_field "$_um" layer)" != "$_uk" ]; then
+        log "$_uk 层归档内 meta 不认识：schema=$(json_num "$_um" schema) layer=$(json_field "$_um" layer)"
+        rm -rf "$_us" 2>/dev/null || true
+        return 1
+    fi
+    if [ "$_uk" = node ]; then
+        _ua="version=$(json_field "$_um" version) pnpm=$(json_field "$_um" pnpm)"
+        _ub="version=$(json_field "$_uj" version) pnpm=$(json_field "$_uj" pnpm)"
+    else
+        _ua="baked=$(json_field "$_um" baked)"
+        _ub="baked=$(json_field "$_uj" baked)"
+    fi
+    if [ "$_ua" != "$_ub" ]; then
+        log "$_uk 层归档内 meta 与旁挂清单不一致：归档 [$_ua] / 清单 [$_ub]"
+        rm -rf "$_us" 2>/dev/null || true
+        return 1
+    fi
+    rm -rf "$_us" 2>/dev/null || true
+    return 0
+}
+
 do_bootstrap() {
     _offline=0
     for a in "$@"; do [ "$a" = "--offline" ] && _offline=1; done
@@ -640,22 +719,14 @@ do_bootstrap() {
 
     boot_write running downloading 0 "" ""
     boot_write running verifying 40 "" ""
-    _want=$(json_field "$INBOX_DIR/node.json" sha256)
-    if [ -n "$_want" ]; then
-        _got=$(sha256sum "$_node_tar" 2>/dev/null | cut -d' ' -f1)
-        if [ "$_got" != "$_want" ]; then
-            boot_write failed verifying 40 "sha256-mismatch" ""
-            log "node 层校验失败：期望 $_want 实得 ${_got:-无}"; mark "BOOTSTRAP verify-failed"; return 30
-        fi
-    fi
-    _want=$(json_field "$INBOX_DIR/dsh.json" sha256)
-    if [ -n "$_want" ]; then
-        _got=$(sha256sum "$_dsh_tar" 2>/dev/null | cut -d' ' -f1)
-        if [ "$_got" != "$_want" ]; then
-            boot_write failed verifying 40 "sha256-mismatch" ""
-            log "dsh 层校验失败：期望 $_want 实得 ${_got:-无}"; mark "BOOTSTRAP verify-failed"; return 30
-        fi
-    fi
+
+    # 校验链（payload.md §5）：① 旁挂清单 ② 归档内 meta 对账 —— 都过了才动已装层
+    verify_sidecar node "$_node_tar" "$_node_sha" || { mark "BOOTSTRAP verify-failed"; return 30; }
+    verify_sidecar dsh "$_dsh_tar" "$_dsh_sha" || { mark "BOOTSTRAP verify-failed"; return 30; }
+    layer_meta_check node "$_node_tar" "$INBOX_DIR/node.json" \
+        || { boot_write failed verifying 40 "meta-mismatch" ""; mark "BOOTSTRAP verify-failed"; return 30; }
+    layer_meta_check dsh "$_dsh_tar" "$INBOX_DIR/dsh.json" \
+        || { boot_write failed verifying 40 "meta-mismatch" ""; mark "BOOTSTRAP verify-failed"; return 30; }
 
     _ver=$(json_field "$INBOX_DIR/dsh.json" baked)
     if [ -z "$_ver" ]; then
@@ -664,6 +735,27 @@ do_bootstrap() {
     fi
     _node_ver=$(json_field "$INBOX_DIR/node.json" version)
     [ -n "$_node_ver" ] || _node_ver="unknown"
+
+    # manifest.layers：模块包带的层哈希（guards.verify_layer_hashes）。带真值就必须对得上；
+    # REPLACE_ME（开发包）或压根没有这一项时跳过并明说 —— 发布模式的生成器不会让 REPLACE_ME 出模块包。
+    if [ -n "$MANIFEST_FILE" ] && [ "$(json_bool "$MANIFEST_FILE" verify_layer_hashes)" != "false" ]; then
+        _mnode=$(json_field "$MANIFEST_FILE" "base/node")
+        _mdsh=""
+        [ "$_ver" = "$(json_field "$MANIFEST_FILE" baked)" ] && _mdsh=$(json_field "$MANIFEST_FILE" "base/dsh-$_ver")
+        _mnode=${_mnode#sha256:}
+        _mdsh=${_mdsh#sha256:}
+        if [ -z "$_mnode" ] || [ -z "$_mdsh" ]; then
+            log "manifest.layers 里没有可对账的哈希（base/node=${_mnode:-无} · base/dsh-$_ver=${_mdsh:-无}）→ 跳过清单比对"
+        elif [ "$_mnode" = "REPLACE_ME" ] || [ "$_mdsh" = "REPLACE_ME" ]; then
+            log "manifest.layers 还是 REPLACE_ME（开发包）→ 跳过清单比对；发布前必须填真值"
+        elif [ "$_mnode" != "$_node_sha" ] || [ "$_mdsh" != "$_dsh_sha" ]; then
+            boot_write failed verifying 40 "sha256-mismatch" ""
+            log "层与 manifest.layers 不符：base/node 清单 $_mnode 实得 $_node_sha · base/dsh-$_ver 清单 $_mdsh 实得 $_dsh_sha"
+            mark "BOOTSTRAP verify-failed"; return 30
+        else
+            log "两层 sha256 与 manifest.layers 一致"
+        fi
+    fi
 
     # 契约④ 先停后换
     if pid_alive; then

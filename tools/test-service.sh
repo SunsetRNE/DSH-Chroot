@@ -45,16 +45,21 @@ export DSH_PATH_OVERRIDE=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
 SVC_RUN() { sh "$SVC" "$@"; }
 
 # 造一个最小层：目录树 -> tar.gz -> 旁挂 json（含 sha256）
-make_layer() { # $1=kind(node|dsh) $2=version $3=outdir
+make_layer() { # $1=kind(node|dsh) $2=version $3=outdir —— 按 payload 规范：归档内 <kind>.meta.json + 旁挂清单
     _k=$1; _v=$2; _o=$3
     _tmp=$(mktemp -d)
     mkdir -p "$_tmp/bin"
     printf '#!/bin/sh\necho stub-%s\n' "$_k" >"$_tmp/bin/stub"
     chmod +x "$_tmp/bin/stub"
+    if [ "$_k" = "node" ]; then
+        printf '{"schema":1,"layer":"node","created_at":1704067200,"version":"%s","pnpm":"11.28.5"}\n' "$_v" >"$_tmp/node.meta.json"
+    else
+        printf '{"schema":1,"layer":"dsh","created_at":1704067200,"baked":"%s","distro":{"name":"ubuntu","release":"noble","version":"24.04","libc":"glibc"}}\n' "$_v" >"$_tmp/dsh.meta.json"
+    fi
     (cd "$_tmp" && tar -czf "$_o/$_k-$_v.tar.gz" .)
     _sum=$(sha256sum "$_o/$_k-$_v.tar.gz" | cut -d' ' -f1)
     if [ "$_k" = "node" ]; then
-        printf '{"schema":1,"layer":"node","version":"%s","sha256":"%s"}\n' "$_v" "$_sum" >"$_o/node.json"
+        printf '{"schema":1,"layer":"node","version":"%s","pnpm":"11.28.5","sha256":"%s"}\n' "$_v" "$_sum" >"$_o/node.json"
     else
         printf '{"schema":1,"layer":"dsh","baked":"%s","sha256":"%s"}\n' "$_v" "$_sum" >"$_o/dsh.json"
     fi
@@ -107,6 +112,68 @@ else
     _no "active 指针" "实得: $(cat "$T/active" 2>/dev/null || echo 无)"
 fi
 run_has "bootstrap 第二次 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
+
+echo
+echo "== 2.2) 校验链：旁挂清单、归档内 meta、manifest.layers 缺一不可 =="
+chain_setup() {
+    CHAIN_T=$(mktemp -d /tmp/dsh-chain.XXXXXX)
+    CHAIN_P=$(mktemp -d /tmp/dsh-chainpkg.XXXXXX)
+    make_layer node 24.19.0 "$CHAIN_P"
+    make_layer dsh 0.2.0-rc.2 "$CHAIN_P"
+    printf '{"schema":1,"baked":"0.2.0-rc.2","floor":"0.2.0-rc.2"}\n' >"$CHAIN_T/manifest.json"
+    for f in node-24.19.0.tar.gz node.json dsh-0.2.0-rc.2.tar.gz dsh.json; do
+        DSH_ROOT="$CHAIN_T" sh "$SVC" install "$CHAIN_P/$f" >/dev/null 2>&1
+    done
+}
+chain_run() { _co=$(DSH_ROOT="$CHAIN_T" sh "$SVC" bootstrap --offline 2>&1); _crc=$?; }
+chain_expect() { # $1=描述 $2=期望rc $3=期望串
+    if [ "$_crc" -eq "$2" ] && printf '%s' "$_co" | grep -q -- "$3"; then
+        _ok "$1 (rc=$_crc)"
+    else
+        _no "$1" "期望 rc=$2 且含 '$3'；实得 rc=$_crc；$_co"
+    fi
+    rm -rf "$CHAIN_T" "$CHAIN_P" 2>/dev/null || true
+}
+chain_layers_manifest() { # $1=dsh 层在清单里的哈希（测试里可故意写错）
+    _ns=$(sha256sum "$CHAIN_P/node-24.19.0.tar.gz" | cut -d' ' -f1)
+    printf '{"schema":1,"baked":"0.2.0-rc.2","floor":"0.2.0-rc.2","layers":{"base/node":"sha256:%s","base/dsh-0.2.0-rc.2":"sha256:%s"}}\n' \
+        "$_ns" "$1" >"$CHAIN_T/manifest.json"
+}
+
+chain_setup; chain_run; chain_expect "四个文件齐全 -> 0" 0 "bootstrap 完成"
+chain_setup; rm -f "$CHAIN_T/inbox/node.json"; chain_run; chain_expect "缺 node.json -> 30" 30 "缺旁挂清单"
+chain_setup; rm -f "$CHAIN_T/inbox/dsh.json"; chain_run; chain_expect "缺 dsh.json -> 30" 30 "缺旁挂清单"
+chain_setup
+sed -i 's/"sha256":"[0-9a-f]*"/"sha256":"0000000000000000000000000000000000000000000000000000000000000000"/' "$CHAIN_T/inbox/dsh.json"
+chain_run; chain_expect "旁挂 sha256 不符 -> 30" 30 "校验失败"
+chain_setup
+sed -i 's/"schema":1/"schema":2/' "$CHAIN_T/inbox/node.json"
+chain_run; chain_expect "旁挂 schema 不认识 -> 30" 30 "不认识"
+# 归档里没有 meta.json（旁挂清单按新 tarball 重算，① 过得去，卡在 ②）
+chain_setup
+_ct=$(mktemp -d); mkdir -p "$_ct/bin"; echo stub >"$_ct/bin/stub"
+(cd "$_ct" && tar -czf "$CHAIN_T/inbox/node-24.19.0.tar.gz" .); rm -rf "$_ct"
+printf '{"schema":1,"layer":"node","version":"24.19.0","pnpm":"11.28.5","sha256":"%s"}\n' \
+    "$(sha256sum "$CHAIN_T/inbox/node-24.19.0.tar.gz" | cut -d' ' -f1)" >"$CHAIN_T/inbox/node.json"
+chain_run; chain_expect "归档里没有 node.meta.json -> 30" 30 "meta.json"
+# 归档内 meta 与旁挂清单不一致（同一个 tarball，清单里的版本被改过）
+chain_setup
+sed -i 's/"version":"24.19.0"/"version":"24.19.1"/' "$CHAIN_T/inbox/node.json"
+chain_run; chain_expect "meta 与清单不一致 -> 30" 30 "不一致"
+# manifest.layers
+chain_setup
+chain_layers_manifest "$(sha256sum "$CHAIN_P/dsh-0.2.0-rc.2.tar.gz" | cut -d' ' -f1)"
+chain_run; chain_expect "manifest.layers 对得上 -> 0" 0 "manifest.layers 一致"
+chain_setup
+chain_layers_manifest "1111111111111111111111111111111111111111111111111111111111111111"
+chain_run; chain_expect "manifest.layers 不符 -> 30" 30 "manifest.layers 不符"
+chain_setup
+printf '{"schema":1,"baked":"0.2.0-rc.2","floor":"0.2.0-rc.2","layers":{"base/node":"REPLACE_ME","base/dsh-0.2.0-rc.2":"REPLACE_ME"}}\n' >"$CHAIN_T/manifest.json"
+chain_run; chain_expect "manifest.layers 是 REPLACE_ME -> 0（跳过并明说）" 0 "跳过清单比对"
+chain_setup
+chain_layers_manifest "1111111111111111111111111111111111111111111111111111111111111111"
+sed -i 's/"layers":{/"guards":{"verify_layer_hashes":false},"layers":{/' "$CHAIN_T/manifest.json"
+chain_run; chain_expect "guards.verify_layer_hashes=false -> 0" 0 "bootstrap 完成"
 
 echo
 echo "== 2.5) 版本闸门：放一份 manifest（baked = 当前 active）"

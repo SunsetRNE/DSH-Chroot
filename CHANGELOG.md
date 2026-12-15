@@ -9,6 +9,11 @@
 
 
 
+
+## v1.0.12.3（未发布）
+
+- **「五道校验链」补齐：此前只实存 2.5 道（审计 #8）** —— ① 旁挂清单改为**强制**（缺 `node.json` / `dsh.json` 直接 exit 30，不再「没有清单就完全不校验」），并核对 `schema` / `layer`；② 新增归档内 `<kind>.meta.json` 与旁挂清单对账（`layer` / `version|baked` / `pnpm`）；`manifest.layers` 的比对也接上了（`guards.verify_layer_hashes`，`REPLACE_ME` 的开发包跳过并明说）；⑤ `start` 起 dsh 之前先在容器里跑一次 `dsh --version`，与层的版本不符就 exit 60。
+
 ## v1.0.11.3（未发布）
 
 - **二次自举不再是 no-op：幂等靠对账（审计 #7）** —— `bootstrap` 原来只看 `run/bootstrap.json` 的 state，一旦 ready 就永远回 10：`install` 新层后再 `bootstrap` 什么都不做，而 `install` 已经把 inbox 里的旧 tarball 删了（测试里靠手动删 `bootstrap.json` 绕过）。现在两层都在时先算哈希，与已装层 `.layer` 里记的 sha256 对账：相同才回 10，不同就重新自举。inbox 已清空 / 不完整时保留已装层回 10；开机 `boot` 也走一遍对账。
