@@ -3,7 +3,7 @@
 #
 # 覆盖：六条契约（非交互 / 环境钉死 / 幂等 / 先停后换 / 默认离线 / 状态+退出码）
 #       + 两层布局（node 层复用、dsh 层切换、指针原子性）
-#       + 版本闸门（ADR-026：回落 baked / 50 / invalid-installed / alpha 标记 / 缺 manifest）
+#       + 版本闸门（ADR-026：回落 baked / 50 / invalid-installed / 非 rc 预发布默认拒 / 缺 manifest）
 #       + 退出码 0/10/20/30/40/50
 #
 # 用法: sh tools/test-service.sh
@@ -396,12 +396,48 @@ cat >"$T/manifest.json" <<EOF
 EOF
 run_has "installed 读不出 -> 50" 50 "invalid-installed" SVC_RUN start
 
-# 10.4 alpha 用户层 -> 启动 + 安全模式标记
+# 10.4 非 rc 预发布用户层：安全模式没实现 → 默认 50，显式放行才起（审计 #12）
 mkdir -p "$T/base/dsh-0.2.2-alpha.5"
 printf '{"layer":"dsh","version":"0.2.2-alpha.5"}\n' >"$T/base/dsh-0.2.2-alpha.5/.layer"
 printf '%s\n' "0.2.2-alpha.5" >"$T/active"
-run_has "alpha 用户层 -> 启动 + 安全模式" 0 "安全模式" SVC_RUN start
+run_has "alpha 用户层 -> 50（安全模式未实现）" 50 "安全模式" SVC_RUN start
+run_has "拒绝时明说怎么放行" 50 "DSH_ALLOW_ALPHA" SVC_RUN start
+if pgrep -f "sleep 600" >/dev/null 2>&1; then
+    _no "alpha 被拒时不该起进程" "仍有 sleep 600 残留"
+else
+    _ok "alpha 被拒时没有起进程"
+fi
+run_has "status 报 deny (alpha-needs-safe-mode)" 0 "alpha-needs-safe-mode" SVC_RUN status
+_out=$(DSH_ALLOW_ALPHA=1 sh "$SVC" start 2>&1); _rc=$?
+if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q '已显式放行'; then
+    _ok "DSH_ALLOW_ALPHA=1 -> 启动，并明说没进安全模式"
+else
+    _no "DSH_ALLOW_ALPHA=1 放行" "rc=$_rc: $_out"
+fi
+run_has "放行后 status 报「已显式放行」" 0 "已显式放行" env DSH_ALLOW_ALPHA=1 sh "$SVC" status
 SVC_RUN stop >/dev/null 2>&1
+: >"$T/state/allow-alpha"
+run_has "state/allow-alpha 文件 -> 启动" 0 "已显式放行" SVC_RUN start
+SVC_RUN stop >/dev/null 2>&1
+rm -f "$T/state/allow-alpha"
+
+# 10.4b 低于 baked 的 alpha（floor < installed < baked）：通道判据不比大小，同样要拦
+cat >"$T/manifest.json" <<EOF
+{"schema":1,"baked":"0.2.1-rc.2","baked_seq":2,"floor":"0.2.0-rc.2"}
+EOF
+mkdir -p "$T/base/dsh-0.2.1-alpha.5"
+printf '{"layer":"dsh","version":"0.2.1-alpha.5"}\n' >"$T/base/dsh-0.2.1-alpha.5/.layer"
+printf '%s\n' "0.2.1-alpha.5" >"$T/active"
+run_has "低于 baked 的 alpha -> 50" 50 "安全模式" SVC_RUN start
+# 同一条线上换成 rc：不受影响
+mkdir -p "$T/base/dsh-0.2.1-rc.1"
+printf '{"layer":"dsh","version":"0.2.1-rc.1"}\n' >"$T/base/dsh-0.2.1-rc.1/.layer"
+printf '%s\n' "0.2.1-rc.1" >"$T/active"
+run_has "低于 baked 的 rc -> 正常启动" 0 "version-ok" SVC_RUN start
+SVC_RUN stop >/dev/null 2>&1
+cat >"$T/manifest.json" <<EOF
+{"schema":1,"baked":"0.2.0-rc.2","baked_seq":2,"floor":"0.2.0-rc.2"}
+EOF
 
 # 10.5 manifest 缺失 -> 50，但 status 仍要能说明原因
 mv "$T/manifest.json" "$T/manifest.json.bak"

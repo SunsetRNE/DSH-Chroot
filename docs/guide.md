@@ -102,7 +102,7 @@ L0 内核     ① 阶段一不碰内核（原厂 6.1.141 + LKM）........ ✅ AD
 L1 运行时   ② 容器用 chroot-distro 模块 ................. ✅ ADR-001
             ③ 发行版 Ubuntu 24.04 (glibc) .............. ✅ ADR-002
 L2 DSH      ④ 版本策略 floor-only ..................... ✅ ADR-003
-            ㉒ 内置基线只追 RC 通道，alpha 不碰 ......... ✅ ADR-022（候选集=rc；floor 只会是 RC；用户自装 alpha 仍允许，只显示偏离）
+            ㉒ 内置基线只追 RC 通道，alpha 不碰 ......... ✅ ADR-022（候选集=rc；floor 只会是 RC；用户自装 alpha 仍可，显式放行才起）
             ㉓ 用户手动抬升：0 插件更新 · RC 优先 · alpha 强制安全模式 ✅ ADR-023（换 dsh 本体=连带换整棵全局树；提醒三时刻；AI 适配有无插件通道）
             ⑱ 拒绝降级（模块版本单调；降级只能卸载后重装） ✅ ADR-018（install.sh 拒绝；无强制开关；配套 ADR-010/017）
             ⑤ 与 DSHA 并存（严格分离 DSH_HOME）......... ✅ ADR-004
@@ -116,7 +116,7 @@ L3 壳       ⑥ 壳不做 Hook；能力做成可插拔插件 ........... ✅ AD
             ⑲ 公开入口 dsh-ctl + 进程归属（cgroup 搬家在最外层） ✅ ADR-019（三层结构；四条验收判据；入口须避开 bind 子树）
             ⑩ 版本号与 module.prop 规范 .............. ✅ ADR-010（四位 version；单一真源）
             ㉕ 第 4 位 = 烘焙台账序号，对着 baked ...... ✅ ADR-025（台账只追加；floor 不进版本号；version 永不参与比较）
-            ㉖ 启动前跑版本闸门：decide + 壳处置 ...... ✅ ADR-026（低于 floor 回落 baked；alpha 只标记安全模式；exit 50）
+            ㉖ 启动前跑版本闸门：decide + 壳处置 ...... ✅ ADR-026（低于 floor 回落 baked；非 rc 预发布默认 exit 50；exit 50）
 L4 信任     ⑪ 内置 Node/pnpm；AI 写插件的约束落在 DSH 之外  ✅ ADR-011（四层约束 + 试衣间/人闸门；approval 是"声明式"的）
             ⑫ 保留上游在线面 + 壳自己做带外面（DSH 死了也能关插件） ✅ ADR-012（在线面=ui-plugin-manager；带外=改 patch / dsh plugin / 重建；共用一份真相；L3=换指针+恢复四份文件）
             ⑬ 重建入口 = service.sh（四入口同一份代码）+ dsh-ctl 多动词 ✅ ADR-013（纯 POSIX sh；⛔ 禁 zstd；显式 chown/chcon）

@@ -244,10 +244,10 @@ payload 层的 `sha256` 也已在 2026-10-19 填成真值（`node-24.21.0` / `ds
 | POSIX sh | [lib/semver-gate.sh](../lib/semver-gate.sh) | 设备侧（Android 的 sh，**不是 bash**）与容器内 |
 | Node | [lib/semver-gate.mjs](../lib/semver-gate.mjs) | 容器内 / 壳 |
 
-唯一规格：[spec/gate-vectors.json](../spec/gate-vectors.json) —— 41 条 compare + 35 条 check + 19 条 decide，其中含一条 15 个版本的升序链（相邻必须严格递增）。
+唯一规格：[spec/gate-vectors.json](../spec/gate-vectors.json) —— 41 条 compare + 35 条 check + 22 条 decide，其中含一条 15 个版本的升序链（相邻必须严格递增）。
 
 ```bash
-python3 tools/check-gate.py       # 5 个运行体 × 95 条向量逐条比对（python / dash / bash --posix / mksh / node）
+python3 tools/check-gate.py       # 5 个运行体 × 98 条向量逐条比对（python / dash / bash --posix / mksh / node）
 python3 tools/check-gate.py -v    # 打印每条结果
 python3 tools/semver.py           # 只跑 Python 实现
 ```
@@ -287,8 +287,8 @@ verdict = ok | deny；safe_mode = 0 | 1
 | installed 非法 / 读不出 | deny | `invalid-installed` | 0 |
 | floor / baked 非法，或 `floor > baked` | deny | `invalid-manifest` | 0 |
 | installed < floor | deny | `below-floor` | 0 |
-| floor ≤ installed < baked | ok | `older-than-baked` | 0 |
-| installed == baked | ok | `baked` | 0 |
+| floor ≤ installed < baked | ok | `older-than-baked` | 0（**非 rc 预发布为 1**） |
+| installed == baked | ok | `baked` | 0（**baked 自身是非 rc 预发布时为 1**） |
 | installed > baked，rc / final | ok | `user-upgraded` | 0 |
 | installed > baked，alpha | ok | `user-upgraded-alpha` | **1** |
 | installed > baked，其他预发布 | ok | `user-upgraded-prerelease` | **1** |
@@ -296,7 +296,11 @@ verdict = ok | deny；safe_mode = 0 | 1
 三条说明：
 
 - **`recommended` 不参与 decide** —— 软提示一旦进判定就变成硬拦；它只由 `status` 展示。
-- **alpha 的 `safe_mode` 只算不执行**：今天没有"禁用全部插件"的机制（ADR-023 的落地件），壳只把它打出来。
+- **通道判据只看 installed 自己的预发布首段，不比大小**（ADR-023）：低于 baked 的 alpha / beta 同样 `safe_mode=1`
+  （审计 #12 补的洞：原来只有 installed > baked 才看通道）。
+- **`safe_mode` 算了就得管**：今天没有"禁用全部插件"的机制（ADR-023 的落地件），壳原来只把这一位打出来、
+  等于照常启动。审计 #12 起壳**默认拒绝启动（exit 50）**，显式放行（`DSH_ALLOW_ALPHA=1` 或 `state/allow-alpha`）才起，
+  并在日志与 `status` 里明说没有进安全模式。
 - **exit 50** 是壳的处置结果，不是 decide 的输出（ADR-013 的退出码表由 ADR-026 增补）。
 
 

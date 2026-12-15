@@ -21,7 +21,7 @@ emit_errors() {
         "E-L2D-PORT-001|L2D|verified|dsh 起来了但没在超时内报出端口|看到 dsh 自己打印的启动行 \`dsh web: http://127.0.0.1:<port>/?token=…\`|看 dsh.log；确认 /root/.dsh 可写（0700）与 PATH 里有 node；必要时 RT_READY_TIMEOUT 调大|tail -20 <DSH_ROOT>/log/dsh.log" \
         "E-L3S-PAY-001|L3S|verified|payload 缺失或哈希不符（退出码 30）|node : ok / layer : <ver> (ok)；inbox 里有 node-*.tar.gz 与 dsh-*.tar.gz|dsh-ctl install <tar.gz> + 对应 .json；bootstrap --offline；哈希必须是 payload 的 sha256|sh <DSH_ROOT>/service.sh status; ls <DSH_ROOT>/inbox" \
         "E-L3S-UPD-001|L3S|verified|update.json 与真源不同步（gen-version 以 exit 2 拒绝）|退出码 0|把 update.json 的 version/versionCode/zipUrl 三处一起改，再 gen-version|python3 tools/gen-version.py --check" \
-        "E-L3S-VER-001|L3S|verified|版本闸门拒绝启动（退出码 50）|ok (baked) · installed=… floor=… baked=…|按 reason 处理：投递对应层 / 修 manifest / 重新 bootstrap|sh <DSH_ROOT>/service.sh status | grep version" \
+        "E-L3S-VER-001|L3S|verified|版本闸门拒绝启动（退出码 50）|ok (baked) · installed=… floor=… baked=…|按 reason 处理：投递对应层 / 修 manifest / 重新 bootstrap；非 rc 预发布则装回 rc，或确认接受「第三方插件没有禁用」后显式放行（DSH_ALLOW_ALPHA=1 / state/allow-alpha）|sh <DSH_ROOT>/service.sh status | grep version" \
         "E-L4U-HOST-001|L4U|reported|局域网打不开（进程在、端口通 127.0.0.1）|401（说明通了但需 token）或 200|本版设计如此；要 lan 需另开决定（ADR-006 重审）|curl -s -o /dev/null -w '%{http_code}' http://<手机IP>:<port>/"
 }
 

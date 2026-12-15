@@ -10,7 +10,8 @@
 #
 # 版本闸门（ADR-026）:
 #   判定 = lib/semver-gate.sh 的 semver_decide（纯函数，不读盘）
-#   处置 = 本文件：低于 floor 先试回落 baked，回落不了才 50；alpha 只标记安全模式
+#   处置 = 本文件：低于 floor 先试回落 baked，回落不了才 50；
+#         非 rc 预发布默认 50（安全模式未实现），显式放行才起
 #
 # 两层布局（research §4.2；2026-10-18 裁决：两层优于单层）:
 #   base/node/             Node 层（node + npm + pnpm），不随 DSH 版本变
@@ -19,6 +20,7 @@
 #   inbox/                 node-<ver>.tar.gz + node.json · dsh-<baked>.tar.gz + dsh.json
 #
 # 测试缝（只给 tools/test-service.sh 用）: DSH_ROOT / DSH_RUNTIME=fake / DSH_FAULT=stop|switch
+# DSH_ALLOW_ALPHA=1 不是测试缝：非 rc 预发布的放行开关（另见 state/allow-alpha）
 # DSH_RUNTIME 默认 real（生产路径）；fake 只在测试里显式给 —— 开机钩子不传任何变量。
 
 exec 0</dev/null
@@ -86,6 +88,15 @@ log() {
 mark() { printf 'DSH_SERVICE_%s\n' "$*"; }
 # 只打印、不落盘：给只读动词用（diag 报错时不能往 service.log 里添一行）
 say() { printf '%s\n' "$*"; }
+
+# 非 rc 预发布（alpha / beta / dev…）的放行开关。ADR-023 要求它们**强制**禁用全部第三方插件
+# （安全模式），而安全模式还没有实现（ADR-012 决定 B 的带外面）——做不到「强制」就不能假装做到了。
+#   默认：拒绝启动（exit 50）
+#   放行：DSH_ALLOW_ALPHA=1（手动一次性）或 $STATE_DIR/allow-alpha（开机钩子不传变量，靠文件）
+alpha_allowed() {
+    [ "${DSH_ALLOW_ALPHA:-}" = "1" ] && return 0
+    [ -f "$STATE_DIR/allow-alpha" ]
+}
 
 pid_of() { cat "$PID_FILE" 2>/dev/null; }
 
@@ -185,7 +196,12 @@ version_gate() {
 
     if [ "$SEMVER_VERDICT" = "ok" ]; then
         if [ "$SEMVER_SAFE_MODE" = "1" ]; then
-            log "版本闸门：installed=${_vg_installed:-空} 属非 rc 预发布（$SEMVER_REASON）→ 需要安全模式（尚未实现，仅标记）"
+            if ! alpha_allowed; then
+                log "版本闸门拒绝启动：installed=${_vg_installed:-空} 属非 rc 预发布（$SEMVER_REASON），安全模式尚未实现（ADR-023 要求强制禁用全部第三方插件）→ 装回 rc，或显式放行（DSH_ALLOW_ALPHA=1 或 $STATE_DIR/allow-alpha）"
+                mark "START version-denied"
+                return 50
+            fi
+            log "版本闸门：installed=${_vg_installed:-空} 属非 rc 预发布（$SEMVER_REASON）→ 已显式放行；安全模式仍未实现，第三方插件没有禁用"
         fi
         log "版本闸门：ok reason=$SEMVER_REASON installed=${_vg_installed:-空} floor=$_vg_floor baked=$_vg_baked"
         mark "START version-ok"
@@ -225,6 +241,17 @@ version_state() {
     _vs_installed=$(json_field "$(dsh_dir_of "$_vs_layer")/.layer" version)
     . "$GATE_LIB"
     semver_decide "$_vs_installed" "$_vs_floor" "$_vs_baked"
+    if [ "$SEMVER_VERDICT" = "ok" ] && [ "$SEMVER_SAFE_MODE" = "1" ]; then
+        # 与 start 同一套处置：安全模式没实现，非 rc 预发布要么被拒、要么是用户显式放行
+        if alpha_allowed; then
+            printf 'ok (%s) · installed=%s floor=%s baked=%s · 非 rc 预发布已显式放行，安全模式未实现' \
+                "$SEMVER_REASON" "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}"
+        else
+            printf 'deny (alpha-needs-safe-mode) · installed=%s floor=%s baked=%s · 非 rc 预发布：安全模式未实现，start 会拒绝' \
+                "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}"
+        fi
+        return 0
+    fi
     printf '%s (%s) · installed=%s floor=%s baked=%s safemode=%s' \
         "$SEMVER_VERDICT" "$SEMVER_REASON" "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}" "$SEMVER_SAFE_MODE"
 }

@@ -9,7 +9,7 @@
 # 用法（在手机上，root 或普通用户都行）:
 #     sh verify-gate-device.sh
 #
-# 期望最后一行:  RESULT ok 95/95
+# 期望最后一行:  RESULT ok 98/98
 # 如果出现 FAIL，把那几行连同上面的"环境"一起贴回来即可定位。
 #
 # 万一报 "then: not found" / "Syntax error" 之类：文件八成被转成了 CRLF
@@ -289,23 +289,36 @@ semver_decide() {
         fi
     fi
 
+    # 通道判据只看 installed 自己的预发布首段，**不比大小**（ADR-023）：
+    # 任何非 rc 预发布都要安全模式 —— 低于 baked 的 alpha / beta 也不例外
+    # （原来只有 installed > baked 才看通道，0.2.1-alpha.5 配 baked 0.2.1-rc.2 就漏了）。
+    semver_check "${1-}"
+    case $SG_PRE in
+        '') _sg_safe=0 ;;
+        rc|rc.*) _sg_safe=0 ;;
+        *) _sg_safe=1 ;;
+    esac
+
     if semver_cmp "${1-}" "${3-}"; then
         if [ "$SEMVER_CMP" = -1 ]; then
-            SEMVER_VERDICT=ok; SEMVER_REASON=older-than-baked; return 0
+            SEMVER_VERDICT=ok; SEMVER_REASON=older-than-baked; SEMVER_SAFE_MODE=$_sg_safe; return 0
         fi
         if [ "$SEMVER_CMP" = 0 ]; then
-            SEMVER_VERDICT=ok; SEMVER_REASON=baked; return 0
+            SEMVER_VERDICT=ok; SEMVER_REASON=baked; SEMVER_SAFE_MODE=$_sg_safe; return 0
         fi
     fi
 
-    # installed > baked：看通道。重新解析 installed，才能拿到它自己的 prerelease
-    semver_check "${1-}"
-    case $SG_PRE in
-        '') SEMVER_VERDICT=ok; SEMVER_REASON=user-upgraded ;;
-        rc|rc.*) SEMVER_VERDICT=ok; SEMVER_REASON=user-upgraded ;;
-        alpha|alpha.*) SEMVER_VERDICT=ok; SEMVER_REASON=user-upgraded-alpha; SEMVER_SAFE_MODE=1 ;;
-        *) SEMVER_VERDICT=ok; SEMVER_REASON=user-upgraded-prerelease; SEMVER_SAFE_MODE=1 ;;
-    esac
+    # installed > baked（semver_cmp 刚解析过 baked，SG_PRE 已不是 installed 的，这里要重新解析）
+    if [ "$_sg_safe" = 0 ]; then
+        SEMVER_VERDICT=ok; SEMVER_REASON=user-upgraded
+    else
+        semver_check "${1-}"
+        case $SG_PRE in
+            alpha|alpha.*) SEMVER_VERDICT=ok; SEMVER_REASON=user-upgraded-alpha ;;
+            *) SEMVER_VERDICT=ok; SEMVER_REASON=user-upgraded-prerelease ;;
+        esac
+        SEMVER_SAFE_MODE=1
+    fi
     return 0
 }
 
@@ -400,7 +413,7 @@ semver_gate_main() {
 }
 
 # ---------- 以下为向量与跑分（来自 spec/gate-vectors.json） ----------
-echo "== 逐条比对（共 95 条）"
+echo "== 逐条比对（共 98 条）"
 _TOTAL=0
 _PASS=0
 _FAIL=0
@@ -560,6 +573,9 @@ decide|0.2.0-rc.2|0.2.0-rc.1|0.2.0-rc.2|ok baked 0
 decide|0.3.0-rc.1|0.2.0-rc.2|0.2.1-rc.2|ok user-upgraded 0
 decide|0.1.9|0.2.0-rc.1|0.2.0-rc.2|deny below-floor 0
 decide|0.2.1-rc.2+build.7|0.2.0-rc.2|0.2.1-rc.2|ok baked 0
+decide|0.2.1-alpha.5|0.2.0-rc.2|0.2.1-rc.2|ok older-than-baked 1
+decide|0.2.1-beta.1|0.2.0-rc.2|0.2.1-beta.1|ok baked 1
+decide|0.2.1-rc.1|0.2.0-rc.2|0.2.1-rc.2|ok older-than-baked 0
 GATE_VECTORS
 
 echo
@@ -581,7 +597,7 @@ _dprobe 0.2.0-rc.2 0.2.0-rc.2 0.2.0-rc.2
 _dprobe 0.2.2-alpha.5 0.2.0-rc.2 0.2.1-rc.2
 
 echo
-if [ "$_FAIL" -eq 0 ] && [ "$_TOTAL" -eq 95 ]; then
+if [ "$_FAIL" -eq 0 ] && [ "$_TOTAL" -eq 98 ]; then
     echo "RESULT ok $_PASS/$_TOTAL"
     exit 0
 fi

@@ -162,12 +162,12 @@
 
 ### `E-L3S-VER-001` 版本闸门拒绝启动（退出码 50）
 
-- **症状**：start 返回 50；日志里有 reason=below-floor / invalid-installed / manifest-missing
+- **症状**：start 返回 50；日志里有 reason=below-floor / invalid-installed / manifest-missing，或「非 rc 预发布 + 安全模式尚未实现」
 - **探针**：`sh <DSH_ROOT>/service.sh status | grep version`
 - **期望**：ok (baked) · installed=… floor=… baked=…
-- **根因**：层版本低于 floor 且没有可回落的 baked；或 .layer 里读不出 version；或 manifest 缺失
-- **处置**：按 reason 处理：投递对应层 / 修 manifest / 重新 bootstrap
-- **易误判**：手改 module.prop 或 manifest 想绕过闸门 —— 真源在 baseline/ 三份文件
+- **根因**：层版本低于 floor 且没有可回落的 baked；或 .layer 里读不出 version；或 manifest 缺失；或装的是非 rc 预发布（alpha / beta…）而安全模式尚未实现、又没显式放行
+- **处置**：按 reason 处理：投递对应层 / 修 manifest / 重新 bootstrap；非 rc 预发布则装回 rc，或确认接受「第三方插件没有禁用」后显式放行（DSH_ALLOW_ALPHA=1 / state/allow-alpha）
+- **易误判**：手改 module.prop 或 manifest 想绕过闸门 —— 真源在 baseline/ 三份文件；放行开关只该是临时排障用，别忘了删
 - **相关**：ADR-025 · ADR-026
 
 ### `E-L4U-HOST-001` 局域网打不开（进程在、端口通 127.0.0.1）

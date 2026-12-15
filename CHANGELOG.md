@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.14.3（未发布）
+
+- **alpha「安全模式」不再只是日志：非 rc 预发布默认拒绝启动（审计 #12）** —— ADR-023 要求 alpha / 非 rc 预发布强制禁用全部第三方插件，而安全模式没有实现，壳原来只打一行日志就照常启动。现在 `safe_mode=1` 时 exit 50，日志写明原因与放行方式；显式放行（`DSH_ALLOW_ALPHA=1` 或 `state/allow-alpha`）才起，且日志与 `status` 都明说没有进安全模式。库这一层同时补了一个洞：通道判据原来只在 `installed > baked` 时才看，`floor < installed < baked` 的 alpha（如 `0.2.1-alpha.5` 配 baked `0.2.1-rc.2`）拿到 `safe_mode=0`；三份实现统一改成任何非 rc 预发布都 `safe_mode=1`（向量 19 → 22）。
+
 ## v1.0.13.3（未发布）
 
 - **diag 的「只读」现在是真的（审计 #11）** —— 原来在什么都没装的机器上跑一次 `diag`，`service.sh` 开头的 `mkdir -p` 会把 `state/ base/ inbox/ run/ log/` 全建出来，`dsh-ctl` 还会建 `run/ log/` 并往 `log/ctl.log` 写一条审计，`diag` 缺表时再往 `service.log` 追加一行。现在只读动词（`status` / `diag` / `logs` / `help`）与未知动词一个目录都不建；`dsh-ctl diag` 不建目录、不写审计、不搬 cgroup；`diag` 报错只打印不落盘。顺带修了设备 mksh 上的一个坑：mksh 的 heredoc 要在 `TMPDIR` 里建临时文件，建不出来整段静默变空（`diag` 命中区空着、结论照常打印）—— `lib/errors.sh` 改由生成器输出成不依赖临时文件的形式，只读动词也只在 `run/tmp` 现成时才导出 `TMPDIR`。契约测试：只读一条改成「首跑前后比内容指纹」+「DSH_ROOT 不存在时跑完不许建出目录」，另加「TMPDIR 不可用时命中区照样打得出来」。
