@@ -134,7 +134,7 @@ run_has "缺 serverInfo -> 1" 1 "RESULT=FAIL" P noserverinfo
 run_has "-32603 错误码透出 -> 1" 1 "no adapter registered" P error
 run_has "启动即崩 -> 1" 1 "RESULT=FAIL" P crash
 TMO=3000 run_has "挂住不回 -> 1（超时）" 1 "timeout" P hang
-run_has "stdout 被日志污染 -> 1" 1 "RESULT=FAIL" P garbage
+TMO=3000 run_has "stdout 被日志污染 -> 1" 1 "RESULT=FAIL" P garbage      # 假 dsh 吐完垃圾就不再回话，不给它 45 s
 EXIT_TMO=1000 run_has "shutdown 后不退出 -> 1" 1 "没有在" P noshutdown
 unset EXIT_TMO
 run_has "shutdown 后非零退出 -> 1" 1 "code=3" P badexit
