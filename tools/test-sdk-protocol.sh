@@ -11,6 +11,7 @@
 #   4) 进程启动即崩 → 1
 #   5) 挂住不回 → 1（超时路径）
 #   6) stdout 被日志污染 / 不回包 → 1（不误判成成功）
+#   6b) shutdown 应答后**不退出** / 非零退出 → 1（「干净退出」要真的验，不能收到应答就算）
 #   7) 找不到 dsh → 2；找不到 node → 2（环境缺失必须与握手失败分开）
 #   8) 参数与 provider/model 真的传下去了（--profile sdk / deepseek-official）
 #
@@ -100,7 +101,9 @@ if (mode === 'hang' || mode === 'garbage') {
                 }
             } else if (msg.method === 'shutdown') {
                 reply(msg.id, {});
-                setTimeout(() => process.exit(0), 20);
+                if (mode === 'noshutdown') { setInterval(() => {}, 1000); }            // 应答了但就是不退
+                else if (mode === 'badexit') { setTimeout(() => process.exit(3), 20); } // 退出码不干净
+                else { setTimeout(() => process.exit(0), 20); }
             }
         }
     });
@@ -113,7 +116,7 @@ echo "   fake dsh: $T/dsh"
 P() {
     _m=$1; shift
     FAKE_DIR="$T" FAKE_MODE="$_m" DSH_BIN="$T/dsh" DSH_NODE="$NODE_BIN" \
-        DSH_SDK_CWD="$T" DSH_SDK_TIMEOUT_MS="${TMO:-45000}" \
+        DSH_SDK_CWD="$T" DSH_SDK_TIMEOUT_MS="${TMO:-45000}" DSH_SDK_EXIT_TIMEOUT_MS="${EXIT_TMO:-5000}" \
         "${PROBE_SH:-sh}" "$PROBE" "$@"
 }
 
@@ -122,6 +125,7 @@ echo "== 1) 正常握手"
 run_has "initialize + shutdown -> 0" 0 "RESULT=OK" P ok
 run_has "打出 SERVER_NAME" 0 "SERVER_NAME=deepseek-harness-sdk-runtime" P ok
 run_has "打出 SERVER_VERSION" 0 "SERVER_VERSION=0.0.1" P ok
+run_has "打出 exit=0（进程自己退出）" 0 "exit=0" P ok
 run_not "正常路径不报 FAIL" 0 "RESULT=FAIL" P ok
 
 echo
@@ -131,6 +135,9 @@ run_has "-32603 错误码透出 -> 1" 1 "no adapter registered" P error
 run_has "启动即崩 -> 1" 1 "RESULT=FAIL" P crash
 TMO=3000 run_has "挂住不回 -> 1（超时）" 1 "timeout" P hang
 run_has "stdout 被日志污染 -> 1" 1 "RESULT=FAIL" P garbage
+EXIT_TMO=1000 run_has "shutdown 后不退出 -> 1" 1 "没有在" P noshutdown
+unset EXIT_TMO
+run_has "shutdown 后非零退出 -> 1" 1 "code=3" P badexit
 
 echo
 echo "== 3) 环境缺失必须与握手失败分开（都是 2，不是 1）"
@@ -205,5 +212,5 @@ if [ "$FAIL" -ne 0 ]; then
     echo "  sdk 协议探针没达到契约：先修探针，再谈 P1 接线。"
     exit 1
 fi
-echo "  sdk 协议探针符合契约：六种故障态全部判红，环境缺失与握手失败已分开。"
+echo "  sdk 协议探针符合契约：八种故障态全部判红，shutdown 的干净退出真的验了，环境缺失与握手失败已分开。"
 exit 0

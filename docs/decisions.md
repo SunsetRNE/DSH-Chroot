@@ -1410,6 +1410,9 @@ alpha / 非 rc 预发布 → `safe_mode=1`，但今天**没有"禁用全部插�
   - 垫片侧 `ProcessHost` 直接 `spawn dsh --profile sdk`，NDJSON 行协议：`initialize` → 拿 `serverInfo` → `shutdown`；
   - **不绑端口、不发 HTTP、不落 token 文件**，因此天然绕开“端口发现 + 凭据分发”这两件最容易出错、也最容易被审计卡住的事；
   - 真机证据（2026-10-28，Ubuntu 24.04.3 chroot / Node 24.22.1 / dsh 0.2.1-rc.4）：`initialize` + `shutdown` 全往返 **1221 ms**，`serverInfo = deepseek-harness-sdk-runtime 0.0.1`，进程干净退出。
+    > **2026-12-16 补记（审计 #9）**：当时的探针收到 `shutdown` 的应答就判 OK、30 ms 后 SIGKILL 子进程，
+    > 打印的 `exit=` 其实是 `null` —— 上面的「进程干净退出」**当时并未被验证**。现已改为等进程自己退出、
+    > 退出码 0 才算通过，成功路径不再杀子进程；「shutdown 后不退出」「非零退出」两种故障态进了 CI。
 - **决定 B：`web` 仍是 P2，不删**
   - 两者不是替代关系：`web` 承载“**人**用浏览器看”，`sdk` 承载“**垫片**拿能力”；
   - guide 第 5 条（`runtime_start` real 分支）保留为 P2，`start` 报 `30` 的语义不变；
@@ -1419,7 +1422,7 @@ alpha / 非 rc 预发布 → `safe_mode=1`，但今天**没有"禁用全部插�
   - 探针默认 `provider: deepseek-official` / `model: deepseek-flash`，可用 `DSH_SDK_PROVIDER` / `DSH_SDK_MODEL` 覆盖，不写死在 Kotlin 里。
 - **决定 D：契约进 CI，但 CI 不装真包**
   - 设备侧：`tools/verify-sdk-protocol.sh`（退出码 **0=通过 / 1=握手失败 / 2=环境缺失**）；
-  - CI 侧：`tools/test-sdk-protocol.sh`——用一个**假 dsh**（node 脚本）把六种故障态演一遍，**17 条断言**，dash 与 mksh 各跑一遍；
+  - CI 侧：`tools/test-sdk-protocol.sh`——用一个**假 dsh**（node 脚本）把八种故障态演一遍，**22 条断言**（装了 mksh 再多 3 条），dash 与 mksh 各跑一遍；
   - 因此 CI **不需要网络、不需要 root、不需要 616 个包**；真包只在真机跑设备侧探针。
 - **代价**：① 两条载体 = 两份就绪判据要维护；② `serverInfo` 只证明“DSH 起来了”，**不证明“模型能答”**，别把它当 E2E；③ 设备侧探针自己需要 node，容器里没 node 只能报 `2`。
 - **重审触发**：① `sdk` profile 被改名/移除（先跑设备侧探针，一眼可见）→ P1 换载体；② 出现只有 `web` 才有的能力（例如文件通道）→ 把该能力单独桥出来，而不是回退整条路；③ `sdk` 要求握手后的额外调用才给能力 → `ProcessHost` 长出请求路由，而不是改协议。

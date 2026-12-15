@@ -2,17 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
-
-
-
-
-
-
-
-
 ## v1.0.12.3（未发布）
 
 - **「五道校验链」补齐：此前只实存 2.5 道（审计 #8）** —— ① 旁挂清单改为**强制**（缺 `node.json` / `dsh.json` 直接 exit 30，不再「没有清单就完全不校验」），并核对 `schema` / `layer`；② 新增归档内 `<kind>.meta.json` 与旁挂清单对账（`layer` / `version|baked` / `pnpm`）；`manifest.layers` 的比对也接上了（`guards.verify_layer_hashes`，`REPLACE_ME` 的开发包跳过并明说）；⑤ `start` 起 dsh 之前先在容器里跑一次 `dsh --version`，与层的版本不符就 exit 60。
+- 工具（不进模块包，版本号不动）：sdk 探针的「shutdown 干净退出」现在真的验（审计 #9）—— 原来收到 `shutdown` 的应答就判 OK、30 ms 后 SIGKILL 子进程，打印的 `exit=` 其实是 `null`；现在等进程自己退出且退出码 0 才算通过，成功路径不杀子进程。CI 契约新增「shutdown 后不退出」「非零退出」两种故障态：22 条（dash）/ 25 条（装了 mksh）。
 
 ## v1.0.11.3（未发布）
 

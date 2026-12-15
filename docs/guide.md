@@ -24,7 +24,7 @@
 | **模块打包（引导器包）** | ✅ 2026-10-18：`tools/build-module.py` · 确定性 + 安装模拟 **22/22**（[docs/module.md](./module.md)）· 首装失败已定位并修（A23：包根 `install.sh` 被判 legacy）。2026-10-19：13 条目，内置 `bin/chroot-distro`（GPLv3）+ 随包许可证。2026-10-28：**14 条目**（+`lib/errors.sh`）/ 自测 **24/24** |
 | **vendor 基准线（ADR-027）** | ✅ 2026-10-19：chroot-distro 脚本原样 + GPLv3；DSH tarball + 616 包 shrinkwrap + **68,198 项** `tree.sha256`（两次独立安装树哈希相同；2026-10-28 随 rc.4 整份重做）；`tools/vendor-check.py` 进 CI；仓库 MIT / 组件 GPLv3 双声明 |
 | **payload（两层）** | ✅ 2026-10-19 首烘 / **2026-10-28 换 dsh 层**：`node-24.21.0.tar.gz` 60.4 MiB · `dsh-0.2.1-rc.4.tar.gz` 154.0 MiB（68,202 条目 / 63,045 文件 / sha256 `7c31ca6a…`）；两次独立安装树哈希相同；**真实归档离线自举 89 s → status ok (baked)**（[payload.md](./payload.md) §4） |
-| **P1 载体（sdk profile）** | ✅ **协议闭环**（2026-10-28，[ADR-028](./decisions.md)）：`dsh --profile sdk` 走 **stdio JSON-RPC** · `initialize`→`serverInfo` 全往返 **1221 ms** · 设备探针 `verify-sdk-protocol.sh` + CI 契约 `test-sdk-protocol.sh` **20 条**（dash/mksh） |
+| **P1 载体（sdk profile）** | ✅ **协议闭环**（2026-10-28，[ADR-028](./decisions.md)）：`dsh --profile sdk` 走 **stdio JSON-RPC** · `initialize`→`serverInfo` 全往返 **1221 ms** · 设备探针 `verify-sdk-protocol.sh` + CI 契约 `test-sdk-protocol.sh` **22 条**（dash；mksh 再 3 条） |
 | **P2 载体（web profile，真容器启动）** | ✅ **闭环**（2026-10-28，[ADR-029](./decisions.md)）：真 chroot + 两层 `bind(ro)` → `dsh web --port 0` → 启动行取端口/token → `run/dsh.json`(0600)；真机 `http=200` / 37,971 B / `<title>DeepSeek Harness</title>`，无 token → 401；停后挂载清零。设备探针 `verify-runtime.sh` **18 条** · 契约测试 **47 条**（dash）· 新退出码 **60** |
 | **基线抬升（seq=3）** | ⏳ 2026-12-16：DSH **0.3.0-rc.2**（npm `next`，2026-12-14 发布）+ Node **26.15.0**（0.3.0-rc.2 的 `engines` 要求 `^24.22.3 \|\| >=26.13.1`，旧 node 层 24.21.0 不满足）；floor 跟 baked；vendor tarball 已换，payload / 安装树基准 / 真机复验待做 |
 | 阻塞项 | payload 两层重烘 + 安装树基准重做 + 真机复验（抬基线后） |
@@ -43,7 +43,7 @@
 5. ~~P1 载体：`dsh --profile sdk` 的 stdio JSON-RPC~~ ✅ **已完成（2026-10-28，ADR-028）**：`initialize`→`serverInfo`
    全往返 **1221 ms**（Ubuntu 24.04.3 chroot / Node 24.22.1 / dsh 0.2.1-rc.4）；设备探针
    [tools/verify-sdk-protocol.sh](../tools/verify-sdk-protocol.sh)（退出码 0/1/2）+ CI 契约
-   [tools/test-sdk-protocol.sh](../tools/test-sdk-protocol.sh)（**20 条**，dash/mksh 各一遍，假 dsh 驱动，不联网不装真包）。
+   [tools/test-sdk-protocol.sh](../tools/test-sdk-protocol.sh)（**22 条**，dash/mksh 各一遍，假 dsh 驱动，不联网不装真包）。
    ✅ 2026-10-28 **已进台账**：`seq=2` / `baked=0.2.1-rc.4`（floor 同值），Node 对齐 **24.21.0** 后复测 1252 ms 通过（[baseline §6](./baseline.md)）。
 6. ~~`runtime_start` 的 real 分支（= P2，`web` 载体）~~ ✅ **已完成（2026-10-28，ADR-029）**：`base/node` 与 `base/dsh-<ver>`
    以 `bind(ro)` 进 `/opt/dsh/{node,current}` → chroot 起 `dsh web --port 0` → 从 **stdout 启动行**取端口/token →

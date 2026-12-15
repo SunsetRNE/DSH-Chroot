@@ -13,10 +13,11 @@
 #   sh tools/verify-sdk-protocol.sh
 #   DSH_BIN=/usr/local/bin/dsh sh tools/verify-sdk-protocol.sh
 #   DSH_SDK_TIMEOUT_MS=60000 sh tools/verify-sdk-protocol.sh
+#   DSH_SDK_EXIT_TIMEOUT_MS=10000 sh tools/verify-sdk-protocol.sh
 #
 # 退出码（tools/test-sdk-protocol.sh 逐条对账）:
-#   0 = 握手通过（initialize 带回 serverInfo 且 shutdown 干净退出）
-#   1 = 握手失败（缺 serverInfo / 错误响应 / 超时 / 非零退出 / 提前断流）
+#   0 = 握手通过（initialize 带回 serverInfo；shutdown 应答之后进程**自己**以退出码 0 退出）
+#   1 = 握手失败（缺 serverInfo / 错误响应 / 超时 / 非零退出 / shutdown 后不退出 / 提前断流）
 #   2 = 环境缺失（找不到 node 或 dsh）
 #
 # 设计要点：
@@ -81,6 +82,7 @@ echo "dsh  : $DSH_BIN"
 echo "args : ${DSH_ARGS:---profile sdk}"
 echo "cwd  : $DSH_SDK_CWD$CWD_NOTE"
 echo "超时 : ${TIMEOUT_MS}ms"
+echo "退出等待 : ${DSH_SDK_EXIT_TIMEOUT_MS:-5000}ms（shutdown 应答后等进程自己退出）"
 
 # ---- 3) 协议探针 ----
 export DSH_BIN NODE_BIN TIMEOUT_MS
@@ -99,6 +101,8 @@ let out = '';
 let err = '';
 let stage = 'spawn';
 let done = false;
+const exitTimeoutMs = Number(process.env.DSH_SDK_EXIT_TIMEOUT_MS || 5000);
+let exitTimer = null;
 
 const child = spawn(bin, args, { cwd, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
 child.stdout.setEncoding('utf8');
@@ -107,6 +111,8 @@ child.stderr.setEncoding('utf8');
 function finish(ok, detail) {
     if (done) return;
     done = true;
+    clearTimeout(timer);
+    if (exitTimer) clearTimeout(exitTimer);
     const ms = Date.now() - t0;
     if (ok) {
         console.log('RESULT=OK ' + (detail || ''));
@@ -118,8 +124,9 @@ function finish(ok, detail) {
     }
     console.log('ELAPSED_MS=' + ms);
     try { child.stdin.end(); } catch (e) {}
-    try { child.kill('SIGKILL'); } catch (e) {}
-    setTimeout(() => process.exit(ok ? 0 : 1), 30);
+    // 成功路径**不杀**子进程：干净退出正是被验证的对象。失败路径才 SIGKILL 收场。
+    if (!ok) { try { child.kill('SIGKILL'); } catch (e) {} }
+    setTimeout(() => process.exit(ok ? 0 : 1), ok ? 0 : 30);
 }
 
 const timer = setTimeout(() => {
@@ -145,6 +152,14 @@ child.stdin.on('error', (e) => {
 
 child.on('exit', (code, signal) => {
     if (done) return;
+    if (stage === 'exit') {
+        // shutdown 已应答、进程自己退出来了：退出码 0 且没有信号，才算「干净退出」
+        const clean = code === 0 && !signal;
+        finish(clean, clean
+            ? 'serverInfo + shutdown 均正常（进程自行退出，exit=0）'
+            : 'shutdown 后进程退出但不干净：code=' + code + ' signal=' + signal);
+        return;
+    }
     finish(false, '提前退出 code=' + code + ' signal=' + signal);
 });
 
@@ -197,8 +212,10 @@ child.stdout.on('data', (chunk) => {
                 return;
             }
             stage = 'exit';
-            const code2 = child.exitCode;
-            finish(true, 'serverInfo + shutdown 均正常（握手完成，exit=' + code2 + '）');
+            // 收到 shutdown 的应答只说明「对方收到了」；「干净退出」要等进程自己退出、退出码 0
+            exitTimer = setTimeout(() => {
+                finish(false, 'shutdown 已应答，但进程没有在 ' + exitTimeoutMs + 'ms 内退出');
+            }, exitTimeoutMs);
             return;
         }
     }
