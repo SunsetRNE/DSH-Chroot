@@ -245,10 +245,34 @@ rt_busybox() {
     return 1
 }
 
+# 挂载表：生产读 /proc/mounts；DSH_MOUNTS_FILE 是测试缝（CI 里没有真挂载可造）
+MOUNTS_FILE=${DSH_MOUNTS_FILE:-/proc/mounts}
+
 rt_is_ro() { # $1=挂载点 -> 0=确实 ro
-    _f=$(grep " $1 " /proc/mounts 2>/dev/null | head -n1 | cut -d' ' -f4)
+    _f=$(grep " $1 " "$MOUNTS_FILE" 2>/dev/null | head -n1 | cut -d' ' -f4)
     case ",$_f," in *,ro,*) return 0 ;; esac
     return 1
+}
+
+# rootfs 下「不是本壳挂的」挂载点。chroot-distro 的 android-bind 默认 enable：
+# run / login / mount 会把 /data、/system、/sdcard 等整个 Android 根 bind 进 rootfs，
+# 用完也不卸载。本壳只管自己那 6 条，其余的既不动也不装看不见 —— 列出来。
+rt_foreign_mounts() { # $1=rootfs -> 每行一个挂载点
+    _r=$1
+    [ -n "$_r" ] || return 0
+    awk -v r="$_r/" '$2 ~ "^" r { print $2 }' "$MOUNTS_FILE" 2>/dev/null | while IFS= read -r _m; do
+        case $_m in
+            "$_r$RT_NODE"|"$_r$RT_DSH"|"$_r$RT_HOME_IN"|"$_r/proc"|"$_r/dev"|"$_r/dev/pts") ;;
+            *) printf '%s\n' "$_m" ;;
+        esac
+    done
+}
+
+# 给日志 / status / diag 用的一行摘要：条数 + 前几个挂载点；没有则返回 1
+rt_foreign_summary() { # $1=rootfs
+    _fs=$(rt_foreign_mounts "$1")
+    [ -n "$_fs" ] || return 1
+    printf '%s 条（%s）\n' "$(printf '%s\n' "$_fs" | wc -l | tr -d ' ')" "$(printf '%s\n' "$_fs" | head -n 6 | tr '\n' ' ')"
 }
 
 rt_make_ro() { # $1=挂载点
@@ -361,6 +385,9 @@ rt_real_start() {
     rt_mounts_down                     # 清上一次的残留（幂等）
     rm -f "$RUN_DIR/layers-rw" 2>/dev/null || true
     rt_mounts_up "$_r" || { rt_mounts_down; return 1; }
+    if _fsum=$(rt_foreign_summary "$_r"); then
+        log "runtime: ⚠️ rootfs 下有 $_fsum 壳没登记的挂载（chroot-distro 的 android-bind？）—— 容器里的进程能碰到它们"
+    fi
 
     rm -f "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" 2>/dev/null || true
     ( umask 077; mkfifo "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" ) 2>/dev/null || {
@@ -531,6 +558,9 @@ do_status() {
     print_runtime_line
     if [ -f "$RUN_DIR/layers-rw" ]; then
         printf 'layers    : rw（只读挂载失败：版本层完整性保护缺失，见 ADR-009/ADR-029）\n'
+    fi
+    if _fsum=$(rt_foreign_summary "$(rt_container_rootfs)"); then
+        printf 'mounts    : ⚠️ rootfs 下有 %s 壳没登记的挂载（容器里能碰到，见 diag E-L1C-MNT-002）\n' "$_fsum"
     fi
     if [ -f "$RUN_DIR/dsh.json" ]; then
         if pid_alive; then
@@ -761,7 +791,7 @@ do_diag() {
         fi
 
         # 3) devpts  → E-L1C-PTY-001
-        if grep -q " $_rf/dev/pts " /proc/mounts 2>/dev/null; then
+        if grep -q " $_rf/dev/pts " "$MOUNTS_FILE" 2>/dev/null; then
             printf 'devpts    : ✓ 已挂载\n'
         elif [ -d "$_rf/dev/pts" ] && [ -c "$_rf/dev/ptmx" ]; then
             printf 'devpts    : - 目录与 ptmx 都在，但未见挂载（容器没起时正常）\n'
@@ -771,7 +801,7 @@ do_diag() {
         fi
 
         # 4) 层只读  → E-L1C-MNT-001
-        if grep -q " $_rf$RT_DSH " /proc/mounts 2>/dev/null; then
+        if grep -q " $_rf$RT_DSH " "$MOUNTS_FILE" 2>/dev/null; then
             if rt_is_ro "$_rf$RT_DSH"; then
                 printf 'layers    : ✓ current 是 ro\n'
             else
@@ -784,6 +814,14 @@ do_diag() {
     else
         diag_add E-L1C-DEV-001
         printf 'dev/null  : ✗ rootfs 不存在（%s）\n' "$_rf"
+    fi
+
+    # 4b) 壳没登记的挂载 → E-L1C-MNT-002
+    if _fsum=$(rt_foreign_summary "$_rf"); then
+        diag_add E-L1C-MNT-002
+        printf 'mounts    : ✗ rootfs 下有 %s 壳没登记的挂载\n' "$_fsum"
+    else
+        printf 'mounts    : ✓ 没有壳没登记的挂载\n'
     fi
 
     # 5) 版本闸门  → E-L3S-VER-001

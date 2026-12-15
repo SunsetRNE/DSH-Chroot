@@ -33,6 +33,7 @@
 |---|---|---|
 | `E-L1C-DEV-001` | 容器 /dev 不可信（null 是普通文件 / 没有 ptmx） | verified |
 | `E-L1C-MNT-001` | 只读 bind 其实是 rw（toybox 静默失败） | verified |
+| `E-L1C-MNT-002` | 容器里有壳没登记的宿主挂载（android-bind） | verified |
 | `E-L1C-PTY-001` | PTY 不可用（out of pty devices / pts 目录空） | verified |
 
 ### L2 DSH 本体（装包 / 启动 / 鉴权）
@@ -88,6 +89,16 @@
 - **处置**：service.sh 的 rt_make_ro：toybox 两种写法 → busybox → 仍失败则写 run/layers-rw 并在 status 显式报
 - **易误判**：看 mount 的退出码会以为成功了
 - **相关**：ADR-009 · ADR-029
+
+### `E-L1C-MNT-002` 容器里有壳没登记的宿主挂载（android-bind）
+
+- **症状**：容器内能看见 /data、/system、/sdcard 等宿主目录；ADR-029 的「最小挂载集」不成立，容器内的 AI 能写宿主入口
+- **探针**：`grep " <rootfs>/ " /proc/mounts | grep -v -e /opt/dsh/node -e /opt/dsh/current -e /root/.dsh -e /proc -e /dev`
+- **期望**：没有输出（在宿主执行，rootfs 前缀按实际替换）
+- **根因**：chroot-distro 的 android-bind 默认 enable：run / login / mount 把 Android 根目录 bind 进 rootfs 且用完不卸载；壳只管自己的 6 条，从不检查别人的
+- **处置**：chroot-distro android-bind disable 后 chroot-distro unmount <distro>；或在宿主 umount 这些挂载点
+- **易误判**：只看 service.sh 的挂载表会以为只有 6 条
+- **相关**：ADR-016 · ADR-019 · ADR-029
 
 ### `E-L1C-PTY-001` PTY 不可用（out of pty devices / pts 目录空）
 

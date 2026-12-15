@@ -6,6 +6,11 @@
 
 
 
+
+## v1.0.9.3（未发布）
+
+- **壳开始核查「容器里实际挂了什么」（审计 #5）** —— ADR-029 写的「最小挂载集 6 条」只是**壳自己挂的**条数：chroot-distro 的 `android-bind` 默认 enable，会把 `/data`、`/system`、`/sdcard` 等整个 Android 根 bind 进 rootfs 且用完不卸载，壳从不检查也不关，ADR-019 决定 D 与 ADR-009 的约束因此在真机上落空。现在 `start` 会记一条日志，`status` 多一行 `mounts`，`diag` 新增证据与错误码 `E-L1C-MNT-002`（壳自己的 6 条不算）。**只报不卸** —— 暴露面仍按 threat-model §6.2「存在」记账。
+
 ## v1.0.8.3（未发布）
 
 - **`diag` / `status` 不再把死掉的容器报成正常（审计 #4）** —— 端口那项证据原来只看 `run/dsh.json` 里能不能读出数字，不看进程在不在：容器崩了、被杀了，diag 照样 `port: ✓`、rc=0，`status` 也照报旧端口。现在进程没了就命中 `E-L2D-PORT-001` 并明说「是上次运行留下的旧记录」；`status` 的 runtime / port 两行同样区分「在跑」与「旧记录」。

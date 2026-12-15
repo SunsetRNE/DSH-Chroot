@@ -1477,6 +1477,13 @@ DSHA 的虚拟屏用手握手的**令牌**：
 ADR-016 里的 `shared` / `inbox` / `log` / `agents` / `/mnt/public` **暂不挂**——它们各自是**一条暴露面 + 一种失败模式**，
 在文件通道、容器内安装、公开导出这些功能真正落地前挂上去，只是给攻击面和排障增加维度。挂载表扩容与本表同步修订。
 
+> **2026-12-16 更正（审计 #5）**：「只挂 6 条」是**壳自己挂的**条数，不是容器里实际的挂载面。chroot-distro 的
+> `android-bind` 默认 enable，`run` / `login` / `mount` 会把 `/data`、`/system`、`/sdcard` 等整个 Android 根
+> bind 进 rootfs 且用完不卸载，壳既不检查也不关。后果：ADR-019 决定 D（入口避开 bind 子树）与 ADR-009（不 bind
+> 模块目录）在真机上落空，ro bind 的「完整性保护」也能从 `/data/local/dsh/base/...` 绕过。
+> 壳现在会**核查并报出来**（`status` 的 `mounts` 行、`diag` 的 `E-L1C-MNT-002`），但**不替用户卸载** ——
+> 暴露面按「存在」记账（threat-model §6.2），处置仍是 `chroot-distro android-bind disable`。
+
 ### 决定 D：只读**必须验**，验不过要喊出来
 
 `mount` 的返回值不可信（见上表）。所以 `rt_make_ro` 挂完读 `/proc/mounts` 的 flags：

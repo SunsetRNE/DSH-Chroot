@@ -33,6 +33,19 @@
       "refs": ["ADR-009", "ADR-029"]
     },
     {
+      "code": "E-L1C-MNT-002",
+      "layer": "L1C",
+      "title": "容器里有壳没登记的宿主挂载（android-bind）",
+      "symptom": "容器内能看见 /data、/system、/sdcard 等宿主目录；ADR-029 的「最小挂载集」不成立，容器内的 AI 能写宿主入口",
+      "probe": "grep \" <rootfs>/ \" /proc/mounts | grep -v -e /opt/dsh/node -e /opt/dsh/current -e /root/.dsh -e /proc -e /dev",
+      "expect": "没有输出（在宿主执行，rootfs 前缀按实际替换）",
+      "root_cause": "chroot-distro 的 android-bind 默认 enable：run / login / mount 把 Android 根目录 bind 进 rootfs 且用完不卸载；壳只管自己的 6 条，从不检查别人的",
+      "fix": "chroot-distro android-bind disable 后 chroot-distro unmount <distro>；或在宿主 umount 这些挂载点",
+      "traps": "只看 service.sh 的挂载表会以为只有 6 条",
+      "status": "verified",
+      "refs": ["ADR-016", "ADR-019", "ADR-029"]
+    },
+    {
       "code": "E-L1C-DEV-001",
       "layer": "L1C",
       "title": "容器 /dev 不可信（null 是普通文件 / 没有 ptmx）",

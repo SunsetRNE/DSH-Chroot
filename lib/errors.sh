@@ -13,6 +13,7 @@ emit_errors() {
 E-L0K-MNT-001|L0K|reported|/data 带 nosuid → 容器内 SUID 程序失效|不含 nosuid（或明确知道自己在用 fix-suid）|知情后决定是否 fix-suid；它与『ro bind 保护基线』互相影响|grep ' /data ' /proc/mounts | cut -d' ' -f4
 E-L1C-DEV-001|L1C|verified|容器 /dev 不可信（null 是普通文件 / 没有 ptmx）|两个都是 c 开头的字符设备|runtime_start 每次重建：tmpfs /dev + mknod(null zero full random urandom tty ptmx) + devpts|ls -l <rootfs>/dev/null <rootfs>/dev/ptmx
 E-L1C-MNT-001|L1C|verified|只读 bind 其实是 rw（toybox 静默失败）|以 ro, 开头|service.sh 的 rt_make_ro：toybox 两种写法 → busybox → 仍失败则写 run/layers-rw 并在 status 显式报|grep ' /opt/dsh/current ' /proc/mounts | cut -d' ' -f4
+E-L1C-MNT-002|L1C|verified|容器里有壳没登记的宿主挂载（android-bind）|没有输出（在宿主执行，rootfs 前缀按实际替换）|chroot-distro android-bind disable 后 chroot-distro unmount <distro>；或在宿主 umount 这些挂载点|grep " <rootfs>/ " /proc/mounts | grep -v -e /opt/dsh/node -e /opt/dsh/current -e /root/.dsh -e /proc -e /dev
 E-L1C-PTY-001|L1C|verified|PTY 不可用（out of pty devices / pts 目录空）|RESULT=OK 且出现 /dev/pts/N|先按 E-L1C-DEV-001 建 /dev，再 mount -t devpts devpts <rootfs>/dev/pts|sh tools/verify-pty.sh <node-pty目录>
 E-L2D-AUTH-001|L2D|verified|带 token 也打不开（401）|200|从 run/dsh.json 重新取；curl 必须带 cookie jar（-c/-b），否则 303 之后的请求会掉成 401|curl -sL -c ck -b ck -o /dev/null -w '%{http_code}' 'http://127.0.0.1:<port>/?token=<token>'
 E-L2D-PKG-001|L2D|verified|npm 11 拦装脚本 → node-pty/koffi 二进制缺失（树哈希仍自洽）|无异常；失败会打印 MODULE_NOT_FOUND / 找不到 .node|npm i -g --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs @deepseek-ai/dsh@<ver>|node -e "require('<层>/dsh/node_modules/node-pty')"

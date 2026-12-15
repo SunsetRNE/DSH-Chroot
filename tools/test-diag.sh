@@ -103,6 +103,37 @@ rm -f "$T/D/rootfs/dev/null"
 run_has "缺文件时明说不存在" 1 "不存在（rootfs 的 /dev 是空的）" D "$T/D"
 
 echo
+echo '== 3c) rootfs 下有壳没登记的挂载（android-bind）：必须报，壳自己挂的那几条不算 =='
+mk_good "$T/H"
+printf '%s\n' \
+    "tmpfs $T/H/rootfs/opt/dsh/node tmpfs ro 0 0" \
+    "tmpfs $T/H/rootfs/opt/dsh/current tmpfs ro 0 0" \
+    "tmpfs $T/H/rootfs/dev tmpfs rw 0 0" \
+    "devpts $T/H/rootfs/dev/pts devpts rw 0 0" \
+    "proc $T/H/rootfs/proc proc rw 0 0" \
+    "/dev/block/dm-0 $T/H/rootfs/data ext4 rw 0 0" \
+    "/dev/block/dm-0 $T/H/rootfs/system ext4 ro 0 0" \
+    "/dev/block/dm-0 $T/H/rootfs/sdcard ext4 rw 0 0" >"$T/H/mounts"
+_out=$(DSH_ROOT="$T/H" DSH_MOUNTS_FILE="$T/H/mounts" sh "$SVC" diag 2>&1); _rc=$?
+# 只看 mounts 那一行证据：命中区会把探针原文打出来，里面本来就有 /opt/dsh/node 这些路径
+_line=$(printf '%s\n' "$_out" | grep '^mounts    :')
+if [ "$_rc" -eq 1 ] && has "$_out" "E-L1C-MNT-002" && has "$_line" "3 条" \
+   && has "$_line" "/rootfs/data" && has "$_line" "/rootfs/system" && has "$_line" "/rootfs/sdcard" \
+   && ! has "$_line" "opt/dsh" && ! has "$_line" "rootfs/dev" && ! has "$_line" "rootfs/proc"; then
+    _ok "命中 E-L1C-MNT-002，数出 3 条（data / system / sdcard），壳自己的 6 条不算"
+else
+    _no "壳没登记的挂载" "rc=$_rc: $_out"
+fi
+# 没有外来挂载时不许报
+printf '%s\n' "tmpfs $T/H/rootfs/dev tmpfs rw 0 0" >"$T/H/mounts"
+_out=$(DSH_ROOT="$T/H" DSH_MOUNTS_FILE="$T/H/mounts" sh "$SVC" diag 2>&1)
+if ! has "$_out" "E-L1C-MNT-002" && has "$_out" "没有壳没登记的挂载"; then
+    _ok "只有壳自己的挂载时不报"
+else
+    _no "误报外来挂载" "$_out"
+fi
+
+echo
 echo '== 4) 只命中一条、没有签名：必须说「没登记」，不许硬凑结论 =='
 mk_good "$T/E"
 S "$T/E"        # 先正常起起来（端口那项才是 ✓），再把闸门拧坏
