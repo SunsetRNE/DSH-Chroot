@@ -406,7 +406,16 @@ rt_reader() { # $1=数据 fifo $2=结果 fifo
 rt_parse_port() { printf '%s' "$1" | sed -n 's#.*127\.0\.0\.1:\([0-9][0-9]*\).*#\1#p' | head -n1; }
 rt_parse_token() { printf '%s' "$1" | sed -n 's#.*[?&]token=\([A-Za-z0-9._~-]*\).*#\1#p' | head -n1; }
 
+# 收掉后台 reader。它在两条路上会永远卡住：没有写端时卡在 open(fifo)；主壳等超时后没人读
+# .boot.res，它卡在写结果 fifo 上。两条路 rm -f 都不解阻塞 —— 不杀就每次失败泄漏一个进程（审计 #14）。
+rt_reader_stop() {
+    [ -n "${RT_READER_PID:-}" ] || return 0
+    kill -TERM "$RT_READER_PID" 2>/dev/null || true
+    RT_READER_PID=""
+}
+
 rt_fail() { # $1=原因
+    rt_reader_stop
     _p=$(pid_of)
     if [ -n "$_p" ] && pid_ours; then
         kill -TERM "-$_p" 2>/dev/null || kill -TERM "$_p" 2>/dev/null || true
@@ -474,6 +483,7 @@ rt_real_start() {
     # 让 `dsh-ctl start | tail` / `$(dsh-ctl start)` 这类用法永远等不到 EOF。
     # （2026-10-29 实测踩到：命令"卡死"，其实 start 早已返回，是管道没关。）
     rt_reader "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" </dev/null >/dev/null 2>&1 &
+    RT_READER_PID=$!
 
     _line=$(timeout "$RT_READY_TIMEOUT" sh -c 'IFS= read -r l <"$1" && printf "%s" "$l"' sh "$RUN_DIR/.boot.res" 2>/dev/null)
     if [ -z "$_line" ]; then

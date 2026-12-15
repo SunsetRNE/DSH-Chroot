@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.15.3（未发布）
+
+- **启动失败不再泄漏后台 reader（审计 #14）** —— `rt_real_start` 起的后台 reader 在两条失败路径上会永远卡住：没有写端时卡在 `open(fifo)`；主壳等超时后没人读 `.boot.res`，它卡在写结果 fifo 上。`rm -f` 两个 fifo 都不解阻塞，于是每次启动超时都留下一个孤儿 `sh`。现在记下 reader 的 pid，`rt_fail` 先收掉它再清 fifo。契约测试 11b：两种阻塞都被收掉，正常路径写端关闭后 reader 自己退出。
+
 ## v1.0.14.3（未发布）
 
 - **alpha「安全模式」不再只是日志：非 rc 预发布默认拒绝启动（审计 #12）** —— ADR-023 要求 alpha / 非 rc 预发布强制禁用全部第三方插件，而安全模式没有实现，壳原来只打一行日志就照常启动。现在 `safe_mode=1` 时 exit 50，日志写明原因与放行方式；显式放行（`DSH_ALLOW_ALPHA=1` 或 `state/allow-alpha`）才起，且日志与 `status` 都明说没有进安全模式。库这一层同时补了一个洞：通道判据原来只在 `installed > baked` 时才看，`floor < installed < baked` 的 alpha（如 `0.2.1-alpha.5` 配 baked `0.2.1-rc.2`）拿到 `safe_mode=0`；三份实现统一改成任何非 rc 预发布都 `safe_mode=1`（向量 19 → 22）。

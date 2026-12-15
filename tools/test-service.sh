@@ -481,6 +481,55 @@ run_has "旧记录不许冒充现状" 0 "旧记录" SVC_RUN status
 rm -f "$T/run/dsh.json"
 
 echo
+echo "== 11b) 启动管道的后台 reader：失败路径不许泄漏进程（审计 #14） =="
+# rt_real_start 要 root + 真容器，这里把两个函数的原文抽出来单跑（与 service.sh 里是同一段文本）。
+sed -n '/^rt_reader()/,/^}/p;/^rt_reader_stop()/,/^}/p' "$SVC" >"$T/reader.sh"
+_gone() { ! kill -0 "$1" 2>/dev/null; }
+# (a) 没有写端：reader 卡在 open(fifo) 上
+mkfifo "$T/f1" "$T/r1"
+( . "$T/reader.sh"; rt_reader "$T/f1" "$T/r1" ) </dev/null >/dev/null 2>&1 &
+_rp=$!
+sleep 1
+if _gone "$_rp"; then
+    _no "reader 没有阻塞" "前提不成立，这条测不出东西"
+else
+    _ok "没有写端时 reader 阻塞在 open 上（泄漏的前提）"
+fi
+( . "$T/reader.sh"; RT_READER_PID=$_rp; rt_reader_stop )
+sleep 1
+if _gone "$_rp"; then _ok "阻塞在 open 上的 reader 被收掉"; else _no "reader 没被收掉" "pid=$_rp"; kill "$_rp" 2>/dev/null; fi
+# (b) 写端写了启动行、但主壳已超时没人读 .boot.res：reader 卡在写结果 fifo 上
+mkfifo "$T/f2" "$T/r2"
+( . "$T/reader.sh"; rt_reader "$T/f2" "$T/r2" ) </dev/null >/dev/null 2>&1 &
+_rp=$!
+( exec 3>"$T/f2"; printf 'dsh web: http://127.0.0.1:45017/?token=abc\n' >&3; sleep 20 ) &
+_wp=$!
+sleep 1
+( . "$T/reader.sh"; RT_READER_PID=$_rp; rt_reader_stop )
+sleep 1
+if _gone "$_rp"; then _ok "卡在写 .boot.res 的 reader 被收掉"; else _no "reader 没被收掉" "pid=$_rp"; kill "$_rp" 2>/dev/null; fi
+kill "$_wp" 2>/dev/null || true
+# (c) 正常路径：写端写完启动行就关 → reader 自己读到 EOF 退出，不用杀
+mkfifo "$T/f3" "$T/r3"
+( . "$T/reader.sh"; rt_reader "$T/f3" "$T/r3" ) </dev/null >/dev/null 2>&1 &
+_rp=$!
+( exec 3>"$T/f3"; printf 'dsh web: http://127.0.0.1:45017/?token=abc\n' >&3; exec 3>&- )
+_line=$(timeout 5 sh -c 'IFS= read -r l <"$1" && printf "%s" "$l"' sh "$T/r3" 2>/dev/null)
+_i=0
+while [ "$_i" -lt 30 ] && ! _gone "$_rp"; do sleep 0.1 2>/dev/null || sleep 1; _i=$((_i + 1)); done
+if [ "$_line" = 'dsh web: http://127.0.0.1:45017/?token=abc' ] && _gone "$_rp"; then
+    _ok "正常路径：启动行被转交，写端关闭后 reader 自己退出"
+else
+    _no "正常路径不对" "line='$_line' reader_gone=$(_gone "$_rp" && echo yes || echo no)"; kill "$_rp" 2>/dev/null
+fi
+# rt_fail 真的调用了收尾（静态检查：函数体里有 rt_reader_stop）
+if sed -n '/^rt_fail()/,/^}/p' "$SVC" | grep -q 'rt_reader_stop'; then
+    _ok "rt_fail 会先收 reader"
+else
+    _no "rt_fail 没调用 rt_reader_stop" ""
+fi
+
+echo
 echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="
 # 按 customize.sh 的结果把壳落到 DSH_ROOT，再原样跑模块的开机钩子
 T2=$(mktemp -d /tmp/dsh-boot.XXXXXX)
