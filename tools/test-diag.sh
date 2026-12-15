@@ -93,14 +93,30 @@ mk_good "$T/C"
 rm -f "$T/C/rootfs/dev/null"
 printf 'not a device\n' >"$T/C/rootfs/dev/null"
 printf '{"token":"x"}\n' >"$T/C/run/dsh.json"     # 有 dsh.json 但没有 port
+S "$T/C"        # /dev 只在容器跑着时判（审计 #15）
 run_has "命中 SIG-NOT-ROOTFS" 1 "SIG-NOT-ROOTFS" D "$T/C"
 run_has "结论指向容器而不是 dsh" 1 "不是 dsh 的问题" D "$T/C"
+X "$T/C"
 
 echo
 echo '== 3b) dev/null 整个不在：要说「不存在」，不能和「类型不对」混为一谈 =='
 mk_good "$T/D"
 rm -f "$T/D/rootfs/dev/null"
+S "$T/D"        # /dev 只在容器跑着时判
 run_has "缺文件时明说不存在" 1 "不存在（rootfs 的 /dev 是空的）" D "$T/D"
+X "$T/D"
+
+echo '== 3e) 停机时不判 /dev：它是每次启动重建的，磁盘上的普通文件不算故障 =='
+mk_good "$T/J"
+rm -f "$T/J/rootfs/dev/null"
+printf 'not a device\n' >"$T/J/rootfs/dev/null"
+rm -f "$T/J/run/dsh.json"      # 没有旧记录，端口那项是「未运行」
+_out=$(D "$T/J" 2>&1); _rc=$?
+if [ "$_rc" -eq 0 ] && ! has "$_out" "E-L1C-DEV-001" && has "$_out" "dev/null  : - 容器没起"; then
+    _ok "停机 + /dev/null 是普通文件：不报 E-L1C-DEV-001，全绿"
+else
+    _no "停机时误报 /dev" "rc=$_rc: $_out"
+fi
 
 echo
 echo '== 3c) rootfs 下有壳没登记的挂载（android-bind）：必须报，壳自己挂的那几条不算 =='

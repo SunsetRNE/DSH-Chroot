@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.16.3（未发布）
+
+- **diag 的 `/dev` 与 devpts 两项证据只在容器跑着时判（审计 #15）** —— `/dev` 是 `rt_mounts_up` 每次启动用 tmpfs + mknod 重建的，停机时磁盘上看到的是 tarball 自带的普通文件。diag 不区分运行态，把停机 + android-bind 关掉的手机报成 E-L1C-DEV-001，还凑出 SIG-NOT-ROOTFS。现在 `pid_alive` 才判这两项，停机时显示「- 容器没起」，不算命中；rootfs 不存在仍然报，层只读那项是宿主侧事实照旧。契约测试：3 / 3b 先起假实例再判，新增 3e「停机 + `/dev/null` 是普通文件 → 全绿」。
+
 ## v1.0.15.3（未发布）
 
 - **启动失败不再泄漏后台 reader（审计 #14）** —— `rt_real_start` 起的后台 reader 在两条失败路径上会永远卡住：没有写端时卡在 `open(fifo)`；主壳等超时后没人读 `.boot.res`，它卡在写结果 fifo 上。`rm -f` 两个 fifo 都不解阻塞，于是每次启动超时都留下一个孤儿 `sh`。现在记下 reader 的 pid，`rt_fail` 先收掉它再清 fifo。契约测试 11b：两种阻塞都被收掉，正常路径写端关闭后 reader 自己退出。

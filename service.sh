@@ -945,8 +945,11 @@ do_diag() {
         printf 'payload   : ✓ node + layer %s\n' "$_al"
     fi
 
-    if [ -d "$_rf" ]; then
-        # 2) /dev 可信  → E-L1C-DEV-001
+    if [ ! -d "$_rf" ]; then
+        diag_add E-L1C-DEV-001
+        printf 'dev/null  : ✗ rootfs 不存在（%s）\n' "$_rf"
+    elif pid_alive; then
+        # 2) /dev 可信  → E-L1C-DEV-001（只在容器跑着时判，见下面的 else）
         if [ -c "$_rf/dev/null" ]; then
             printf 'dev/null  : ✓ 字符设备\n'
         elif [ ! -e "$_rf/dev/null" ]; then
@@ -969,7 +972,15 @@ do_diag() {
             printf 'devpts    : ✗ 缺 /dev/pts 或 /dev/ptmx（PTY 会报 out of pty devices）\n'
         fi
 
-        # 4) 层只读  → E-L1C-MNT-001
+    else
+        # 停机：/dev 与 devpts 都是 rt_mounts_up 每次启动重建的（tmpfs + mknod + devpts），
+        # 磁盘上看到的是 tarball 自带的普通文件，不代表运行时的状态 —— 这时判故障是误报（审计 #15）。
+        printf 'dev/null  : - 容器没起（/dev 每次启动重建，停机时不判）\n'
+        printf 'devpts    : - 容器没起（devpts 每次启动挂载，停机时不判）\n'
+    fi
+
+    if [ -d "$_rf" ]; then
+        # 4) 层只读  → E-L1C-MNT-001（宿主侧的挂载事实，停机时也成立）
         if grep -q " $_rf$RT_DSH " "$MOUNTS_FILE" 2>/dev/null; then
             if rt_is_ro "$_rf$RT_DSH"; then
                 printf 'layers    : ✓ current 是 ro\n'
@@ -980,9 +991,6 @@ do_diag() {
         else
             printf 'layers    : - current 未挂载（容器没起时正常）\n'
         fi
-    else
-        diag_add E-L1C-DEV-001
-        printf 'dev/null  : ✗ rootfs 不存在（%s）\n' "$_rf"
     fi
 
     # 4b) 壳没登记的挂载 → E-L1C-MNT-002
