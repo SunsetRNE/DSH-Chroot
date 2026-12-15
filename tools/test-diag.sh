@@ -134,6 +134,30 @@ else
 fi
 
 echo
+echo '== 3d) 同一挂载点多行（remount,ro,bind 叠在旧 rw 之上）：看最后一行，也就是生效的那层 =='
+mk_good "$T/I"
+S "$T/I"        # 有进程在跑，端口那项才是 ✓（否则 rc 被旧记录那项占掉）
+printf '%s\n' \
+    "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 rw 0 0" \
+    "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 ro 0 0" >"$T/I/mounts"
+_out=$(DSH_ROOT="$T/I" DSH_MOUNTS_FILE="$T/I/mounts" sh "$SVC" diag 2>&1); _rc=$?
+if [ "$_rc" -eq 0 ] && has "$_out" "current 是 ro"; then
+    _ok "rw 在前、ro 在后：生效层是 ro → ✓"
+else
+    _no "叠加挂载（rw→ro）" "rc=$_rc: $_out"
+fi
+printf '%s\n' \
+    "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 ro 0 0" \
+    "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 rw 0 0" >"$T/I/mounts"
+_out=$(DSH_ROOT="$T/I" DSH_MOUNTS_FILE="$T/I/mounts" sh "$SVC" diag 2>&1); _rc=$?
+if [ "$_rc" -eq 1 ] && has "$_out" "E-L1C-MNT-001" && has "$_out" "current 是 rw"; then
+    _ok "ro 在前、rw 在后：生效层是 rw → 命中 E-L1C-MNT-001"
+else
+    _no "叠加挂载（ro→rw）" "rc=$_rc: $_out"
+fi
+X "$T/I"
+
+echo
 echo '== 4) 只命中一条、没有签名：必须说「没登记」，不许硬凑结论 =='
 mk_good "$T/E"
 S "$T/E"        # 先正常起起来（端口那项才是 ✓），再把闸门拧坏

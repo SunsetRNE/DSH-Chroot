@@ -7,6 +7,11 @@
 
 
 
+
+## v1.0.10.3（未发布）
+
+- **`rt_is_ro` 改读 `/proc/mounts` 的最后一行（审计 #6）** —— `remount,ro,bind` 常在旧的 rw bind 之上再叠一层 ro，旧行在前、新行在后；原来取第一行，读到的是已经不再生效的 rw。`verify-runtime.sh` 同步。**待真机复核**：跑 `grep ' /opt/dsh/current ' /proc/mounts` 看是不是两行 —— 若是，ADR-029 里「toybox 只读 bind 静默失败」的结论需要重新验证。
+
 ## v1.0.9.3（未发布）
 
 - **壳开始核查「容器里实际挂了什么」（审计 #5）** —— ADR-029 写的「最小挂载集 6 条」只是**壳自己挂的**条数：chroot-distro 的 `android-bind` 默认 enable，会把 `/data`、`/system`、`/sdcard` 等整个 Android 根 bind 进 rootfs 且用完不卸载，壳从不检查也不关，ADR-019 决定 D 与 ADR-009 的约束因此在真机上落空。现在 `start` 会记一条日志，`status` 多一行 `mounts`，`diag` 新增证据与错误码 `E-L1C-MNT-002`（壳自己的 6 条不算）。**只报不卸** —— 暴露面仍按 threat-model §6.2「存在」记账。

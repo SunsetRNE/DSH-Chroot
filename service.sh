@@ -249,7 +249,9 @@ rt_busybox() {
 MOUNTS_FILE=${DSH_MOUNTS_FILE:-/proc/mounts}
 
 rt_is_ro() { # $1=挂载点 -> 0=确实 ro
-    _f=$(grep " $1 " "$MOUNTS_FILE" 2>/dev/null | head -n1 | cut -d' ' -f4)
+    # 同一挂载点可能有多行：remount,ro,bind 常在旧的 rw bind 之上再叠一层 ro。
+    # /proc/mounts 按挂载先后排，**最后一行才是当前生效的那层** —— 取 tail，不取 head。
+    _f=$(grep " $1 " "$MOUNTS_FILE" 2>/dev/null | tail -n1 | cut -d' ' -f4)
     case ",$_f," in *,ro,*) return 0 ;; esac
     return 1
 }

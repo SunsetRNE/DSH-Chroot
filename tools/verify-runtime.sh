@@ -88,7 +88,8 @@ kill -0 "${PID:-0}" 2>/dev/null && ok "进程在跑（pid $PID）" || no "进程
 echo
 echo "== 3) 版本层必须真只读（ADR-009） =="
 for m in "$ROOTFS/opt/dsh/node" "$ROOTFS/opt/dsh/current"; do
-    _flags=$(grep " $m " /proc/mounts 2>/dev/null | head -n1 | cut -d' ' -f4)
+    # 最后一行才是生效的那层（remount,ro,bind 常叠在旧 rw 之上），与 service.sh 的 rt_is_ro 一致
+    _flags=$(grep " $m " /proc/mounts 2>/dev/null | tail -n1 | cut -d' ' -f4)
     case ",$_flags," in
         *,ro,*) ok "ro: $m" ;;
         *) no "不是 ro: $m" "flags=$_flags" ;;

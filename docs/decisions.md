@@ -1490,6 +1490,12 @@ ADR-016 里的 `shared` / `inbox` / `log` / `agents` / `/mnt/public` **暂不挂
 toybox 两种写法 → busybox → 仍不行则写 `run/layers-rw`，`status` 显式打印
 `layers : rw（只读挂载失败：版本层完整性保护缺失）`。**不静默降级**，也不因此拒绝启动（先在日志里留证，后续版本再收严）。
 
+> **2026-12-16（审计 #6）**：`rt_is_ro` 原来只读 `/proc/mounts` 里同一挂载点的**第一行**。`remount,ro,bind`
+> 常在旧的 rw bind 之上再叠一层 ro，旧行在前、新行在后 —— 取第一行会读到已经不再生效的 rw。
+> 现改为取**最后一行**（生效的那层），`verify-runtime.sh` 同步。**待真机复核**：跑一次
+> `grep ' /opt/dsh/current ' /proc/mounts` 看是不是两行（rw 在前、ro 在后）；若是，上表「toybox 静默失败」
+> 的结论需要重新验证 —— 它可能只是读错了行。
+
 ### 决定 E：退出码 `60` = 运行时未就绪
 
 `30` 保持"payload 缺失/校验失败"的语义不变；"容器起不来 / dsh 没报出端口"是**另一类失败**，用 `60`。
