@@ -588,12 +588,12 @@ promote_layer() { # $1=staging $2=target
     return 0
 }
 
-install_node_layer() {
+install_node_layer() { # $1=tarball $2=版本 $3=sha256（写进 .layer，下次自举靠它对账）
     _sn="$BASE_DIR/.staging-node"
     rm -rf "$_sn" 2>/dev/null || true
     mkdir -p "$_sn" 2>/dev/null || true
     tar -xzf "$1" -C "$_sn" 2>/dev/null || return 1
-    printf '{"layer":"node","version":"%s"}\n' "$2" >"$_sn/.layer" 2>/dev/null || true
+    printf '{"layer":"node","version":"%s","sha256":"%s"}\n' "$2" "${3-}" >"$_sn/.layer" 2>/dev/null || true
     promote_layer "$_sn" "$NODE_DIR"
 }
 
@@ -601,15 +601,18 @@ do_bootstrap() {
     _offline=0
     for a in "$@"; do [ "$a" = "--offline" ] && _offline=1; done
 
-    if [ "$(boot_state)" = "ready" ]; then
-        log "bootstrap already ready"; mark "BOOTSTRAP already-ready"; return 10
-    fi
-
-    boot_write running downloading 0 "" ""
-
     _node_tar=$(first_match "$INBOX_DIR/node-*.tar.gz") || _node_tar=""
     _dsh_tar=$(first_match "$INBOX_DIR/dsh-*.tar.gz") || _dsh_tar=""
+    _ready=0
+    [ "$(boot_state)" = "ready" ] && _ready=1
+
     if [ -z "$_node_tar" ] || [ -z "$_dsh_tar" ]; then
+        if [ "$_ready" -eq 1 ]; then
+            # 装完就把 inbox 里的 tarball 删掉省空间是常见做法：已装层保留，不算缺件
+            log "inbox 里没有完整的 payload，已装层保留；要换层就把四个文件都放回 inbox"
+            mark "BOOTSTRAP already-ready"; return 10
+        fi
+        boot_write running downloading 0 "" ""
         if [ "$_offline" -eq 1 ]; then
             boot_write failed failed 0 "payload-missing" ""
             log "缺 payload 层（node 与 dsh 都要），且 --offline 禁止联网"
@@ -620,6 +623,22 @@ do_bootstrap() {
         mark "BOOTSTRAP payload-missing"; return 30
     fi
 
+    # 两层都在：先算哈希，与「已装的那两层」对账。相同 = 真的就绪（幂等，回 10）；不同 = 有新层要换。
+    # 旧实现只看 bootstrap.json 的 state，一旦 ready 就永远回 10 —— install 新层后再 bootstrap
+    # 永远是 no-op，升级路径不通（测试里靠手动删 bootstrap.json 绕过）。
+    _node_sha=$(sha256sum "$_node_tar" 2>/dev/null | cut -d' ' -f1)
+    _dsh_sha=$(sha256sum "$_dsh_tar" 2>/dev/null | cut -d' ' -f1)
+    _cur_node_sha=$(json_field "$NODE_DIR/.layer" sha256)
+    _cur_dsh_sha=$(json_field "$(dsh_dir_of "$(active_layer 2>/dev/null || true)")/.layer" sha256)
+    if [ "$_ready" -eq 1 ] && [ -n "$_node_sha" ] && [ "$_node_sha" = "$_cur_node_sha" ] \
+        && [ -n "$_dsh_sha" ] && [ "$_dsh_sha" = "$_cur_dsh_sha" ]; then
+        log "bootstrap already ready"; mark "BOOTSTRAP already-ready"; return 10
+    fi
+    if [ "$_ready" -eq 1 ]; then
+        log "inbox 里的 payload 与已装层不同 → 重新自举"
+    fi
+
+    boot_write running downloading 0 "" ""
     boot_write running verifying 40 "" ""
     _want=$(json_field "$INBOX_DIR/node.json" sha256)
     if [ -n "$_want" ]; then
@@ -660,8 +679,10 @@ do_bootstrap() {
     _cur_ver=$(json_field "$NODE_DIR/.layer" version)
     if node_ok && [ -n "$_cur_ver" ] && [ "$_cur_ver" = "$_node_ver" ]; then
         log "Node 层已是 $_cur_ver，复用（不重装）"
+        # 版本相同就复用；只把「这份 tarball 的哈希」补进 .layer，下次对账才对得上
+        printf '{"layer":"node","version":"%s","sha256":"%s"}\n' "$_cur_ver" "$_node_sha" >"$NODE_DIR/.layer" 2>/dev/null || true
     else
-        if ! install_node_layer "$_node_tar" "$_node_ver"; then
+        if ! install_node_layer "$_node_tar" "$_node_ver" "$_node_sha"; then
             boot_write failed unpacking 60 "switch-failed" ""; mark "BOOTSTRAP switch-failed"; return 40
         fi
     fi
@@ -674,7 +695,7 @@ do_bootstrap() {
     if ! tar -xzf "$_dsh_tar" -C "$_sd" 2>/dev/null; then
         boot_write failed unpacking 80 "unpack-failed" ""; mark "BOOTSTRAP unpack-failed"; return 30
     fi
-    printf '{"layer":"dsh","version":"%s"}\n' "$_ver" >"$_sd/.layer" 2>/dev/null || true
+    printf '{"layer":"dsh","version":"%s","sha256":"%s"}\n' "$_ver" "$_dsh_sha" >"$_sd/.layer" 2>/dev/null || true
     if ! promote_layer "$_sd" "$(dsh_dir_of "$_ver")"; then
         boot_write failed unpacking 90 "switch-failed" ""; mark "BOOTSTRAP switch-failed"; return 40
     fi
@@ -896,7 +917,8 @@ main() {
     [ "$#" -gt 0 ] && shift
     case $_verb in
         boot)
-            if [ "$(boot_state)" = "ready" ]; then do_start; return $?; fi
+            # 开机也走一遍对账：inbox 里要是有新层（install 之后重启），顺手换掉；
+            # 没有新层 / inbox 已清空时 do_bootstrap 回 10，不解包
             do_bootstrap "$@"; _rc=$?
             [ "$_rc" -eq 0 ] || [ "$_rc" -eq 10 ] || return "$_rc"
             do_start; return $?

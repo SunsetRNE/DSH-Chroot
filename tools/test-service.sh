@@ -208,28 +208,43 @@ echo "== 5) 非交互（契约①）：stdin 挂着不动的管道也不该阻�
 if [ $? -eq 0 ]; then _ok "stdin 被钉住时不阻塞"; else _no "非交互" "超时或被读走"; fi
 
 echo
-echo "== 6) 两层复用：换 DSH 版本时 Node 层不该重装"
-_node_stamp=$(cat "$T/base/node/.layer" 2>/dev/null)
+echo "== 6) 两层复用：换 DSH 版本时 Node 层不该重装（不删 bootstrap.json 也得换得动）"
+_node_ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$T/base/node/.layer" 2>/dev/null)
 make_layer dsh 0.2.1-rc.2 "$PKG"
 SVC_RUN install "$PKG/dsh-0.2.1-rc.2.tar.gz" >/dev/null 2>&1
 SVC_RUN install "$PKG/dsh.json" >/dev/null 2>&1
-rm -f "$T/run/bootstrap.json"    # 模拟"有新版本待自举"
+# 不删 run/bootstrap.json：state 还是 ready，靠 inbox 与已装层的哈希对账判断「有新版本待自举」
 _out=$(sh "$SVC" bootstrap --offline 2>&1); _rc=$?
 if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q '复用'; then
     _ok "Node 层被复用（两层的收益）"
 else
     _no "Node 层复用" "rc=$_rc；$_out"
 fi
-if [ "$(cat "$T/base/node/.layer" 2>/dev/null)" = "$_node_stamp" ]; then
-    _ok "Node 层标记未被重写"
+if [ "$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$T/base/node/.layer" 2>/dev/null)" = "$_node_ver" ]; then
+    _ok "Node 层版本标记未变（.layer 只补了 sha256）"
 else
-    _no "Node 层标记" "被意外重写"
+    _no "Node 层标记" "版本被意外改写"
 fi
 if [ "$(cat "$T/active" 2>/dev/null)" = "0.2.1-rc.2" ]; then
     _ok "active 切到 0.2.1-rc.2"
 else
     _no "active 切换" "实得 $(cat "$T/active" 2>/dev/null)"
 fi
+
+echo
+echo "== 6.5) 幂等靠对账，不靠「一旦 ready 就永远回 10」"
+run_has "inbox 没变 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
+# 装完删 tarball 省空间：已装层保留，不算缺件
+rm -f "$T/inbox"/node-*.tar.gz "$T/inbox"/dsh-*.tar.gz
+run_has "inbox 清空 + 已就绪 -> 10（保留已装层）" 10 "已装层保留" SVC_RUN bootstrap --offline
+SVC_RUN install "$PKG/node-24.19.0.tar.gz" >/dev/null 2>&1
+run_has "inbox 只有 node 一层 -> 10（不半途而废）" 10 "已装层保留" SVC_RUN bootstrap --offline
+SVC_RUN install "$PKG/dsh-0.2.1-rc.2.tar.gz" >/dev/null 2>&1
+# 旧版本留下的 .layer 没有 sha256：对不上就重新自举一次，之后又回到幂等
+printf '{"layer":"node","version":"24.19.0"}\n' >"$T/base/node/.layer"
+printf '{"layer":"dsh","version":"0.2.1-rc.2"}\n' >"$T/base/dsh-0.2.1-rc.2/.layer"
+run_has "旧 .layer 没有 sha256 -> 重新自举一次" 0 "重新自举" SVC_RUN bootstrap --offline
+run_has "自举后恢复幂等 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
 
 echo
 echo "== 7) 退出码 20 / 40（故障注入）"
@@ -241,7 +256,6 @@ SVC_RUN stop >/dev/null 2>&1
 make_layer dsh 0.3.0-rc.1 "$PKG"
 SVC_RUN install "$PKG/dsh-0.3.0-rc.1.tar.gz" >/dev/null 2>&1
 SVC_RUN install "$PKG/dsh.json" >/dev/null 2>&1
-rm -f "$T/run/bootstrap.json"
 _out=$(DSH_FAULT=switch sh "$SVC" bootstrap --offline 2>&1); _rc=$?
 if [ "$_rc" -eq 40 ]; then _ok "切换失败 -> 40"; else _no "退出码 40" "实得 $_rc: $_out"; fi
 if [ "$(cat "$T/active" 2>/dev/null)" = "0.2.1-rc.2" ]; then

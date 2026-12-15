@@ -8,6 +8,11 @@
 
 
 
+
+## v1.0.11.3（未发布）
+
+- **二次自举不再是 no-op：幂等靠对账（审计 #7）** —— `bootstrap` 原来只看 `run/bootstrap.json` 的 state，一旦 ready 就永远回 10：`install` 新层后再 `bootstrap` 什么都不做，而 `install` 已经把 inbox 里的旧 tarball 删了（测试里靠手动删 `bootstrap.json` 绕过）。现在两层都在时先算哈希，与已装层 `.layer` 里记的 sha256 对账：相同才回 10，不同就重新自举。inbox 已清空 / 不完整时保留已装层回 10；开机 `boot` 也走一遍对账。
+
 ## v1.0.10.3（未发布）
 
 - **`rt_is_ro` 改读 `/proc/mounts` 的最后一行（审计 #6）** —— `remount,ro,bind` 常在旧的 rw bind 之上再叠一层 ro，旧行在前、新行在后；原来取第一行，读到的是已经不再生效的 rw。`verify-runtime.sh` 同步。**待真机复核**：跑 `grep ' /opt/dsh/current ' /proc/mounts` 看是不是两行 —— 若是，ADR-029 里「toybox 只读 bind 静默失败」的结论需要重新验证。
