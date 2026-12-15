@@ -9,6 +9,8 @@
 #   ② 不用 heredoc：mksh 的 heredoc 要在 TMPDIR 里建临时文件，建不出来就整段**静默变空**
 #      （diag 的命中区空着、结论却照常打印 —— 比报错更坏）。每行一个双引号字符串，
 #      生成器已转义 \ " $ `；也不用单引号大字符串：探针里有 '（grep ' /data '），单引号会被提前闭合。
+#   ③ 探针都在**宿主**上以 root 跑：容器里的 /proc/mounts 与 /data 和宿主不是一回事，
+#      在容器里跑出来的结果不作数。
 emit_errors() {
     printf '%s\n' \
         "E-L0K-MNT-001|L0K|reported|/data 带 nosuid → 容器内 SUID 程序失效|不含 nosuid（或明确知道自己在用 fix-suid）|知情后决定是否 fix-suid；它与『ro bind 保护基线』互相影响|grep ' /data ' /proc/mounts | cut -d' ' -f4" \

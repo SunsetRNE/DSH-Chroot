@@ -105,6 +105,8 @@ def render(spec):
     lines.append("3. 若同时命中多条，查下面的[组合签名](#组合签名)，它给的是**一个**结论而不是一堆猜测。")
     lines.append("4. 现场判断用 `dsh-ctl diag`（等价 `sh service.sh diag`）—— 它替你跑下面这些探针、"
                  "按签名给结论，退出码 0=没发现已知问题 / 1=命中已知问题。")
+    lines.append("5. 探针默认在**宿主**上以 root 跑：容器里的 `/proc/mounts` 与 `/data` 和宿主不是一回事"
+                 "（例如 `grep ' /data ' /proc/mounts` 在容器里永远不成立），在容器里跑出来的结果不作数。")
     lines.append("")
     lines.append("## 退出码 ↔ 错误")
     lines.append("")
@@ -184,6 +186,8 @@ def render_sh(spec):
     lines.append("#   ② 不用 heredoc：mksh 的 heredoc 要在 TMPDIR 里建临时文件，建不出来就整段**静默变空**")
     lines.append("#      （diag 的命中区空着、结论却照常打印 —— 比报错更坏）。每行一个双引号字符串，")
     lines.append("#      生成器已转义 \\ \" $ `；也不用单引号大字符串：探针里有 '（grep ' /data '），单引号会被提前闭合。")
+    lines.append("#   ③ 探针都在**宿主**上以 root 跑：容器里的 /proc/mounts 与 /data 和宿主不是一回事，")
+    lines.append("#      在容器里跑出来的结果不作数。")
     lines.append("emit_errors() {")
     lines.append("    printf '%s\\n' \\")
     rows = []

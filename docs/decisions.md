@@ -1551,7 +1551,7 @@ ADR-021/022（凭据分层、token 不进日志）· ADR-028（P1/P2 共用窄�
 
 ### 决定 A：没有 `probe` 的条目不许进表
 
-每条错误必须是六字段：`code` / `layer` / `title` / `symptom` / `probe` / `expect` / `root_cause` / `fix`
+每条错误必须是八字段：`code` / `layer` / `title` / `symptom` / `probe` / `expect` / `root_cause` / `fix`
 （可选 `traps` / `refs` / `status`）。其中 `probe` 是**一条能在现场跑的命令**，`expect` 是它的期望输出。
 判定标准很简单：如果一条错误说不出"跑什么命令能证明它"，那它不是知识，是猜测。
 

@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.20.3（未发布）
+
+- **探针只在宿主路径下成立——写进表头与文档（审计 #20）** —— `lib/errors.sh` 第一行的探针 `grep ' /data ' /proc/mounts` 只在宿主上成立：容器里的 `/proc/mounts` 与 `/data` 和宿主不是一回事。ADR-030 决定 A 写「六字段」却列了八个。现在 `docs/errors.md` 的「怎么用」加第 5 条、`lib/errors.sh` 头注加 ③，ADR-030 改成「八字段」。
+
 ## v1.0.19.3（未发布）
 
 - **`install` 只看文件名；先拷后轮换，拷失败 inbox 不动（审计 #18）** —— `do_install` 拿整条路径去匹配 `node-*.tar.gz` / `dsh-*.tar.gz`：`/sdcard/node-stuff/dsh-0.3.0-rc.2.tar.gz` 会被认成 node 层并顺手删掉 inbox 里的 node tarball，任意 `*.json` 都收；而且先 `rm` 旧 tarball 再 `cp`，`cp` 一失败（空间不够）inbox 就空了。现在只匹配文件名（`node-*.tar.gz` / `dsh-*.tar.gz` / `node.json` / `dsh.json`），先 `cp` 到 `.incoming-<名>.<pid>`、成功后才删旧件并 `mv` 落位（同名直接原子替换），失败时 inbox 原封不动并提示看空间（代价：峰值空间 = 旧 + 新）。契约测试 2.1。
