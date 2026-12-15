@@ -496,6 +496,19 @@ runtime_actual() { # 实际运行态取自 run/dsh.json（没有文件 = 没在�
     json_field "$RUN_DIR/dsh.json" runtime 2>/dev/null
 }
 
+# runtime 行：配置值与 run/dsh.json 里的实际值都报；
+# dsh.json 在但进程没了 = 上次留下的旧记录，明说，不让它冒充现状
+print_runtime_line() {
+    _rt_act=$(runtime_actual 2>/dev/null) || _rt_act=""
+    if [ -z "$_rt_act" ]; then
+        printf 'runtime   : %s（未在运行）\n' "$DSH_RUNTIME"
+    elif pid_alive; then
+        printf 'runtime   : %s（run/dsh.json: %s）\n' "$DSH_RUNTIME" "$_rt_act"
+    else
+        printf 'runtime   : %s（未在运行；run/dsh.json: %s 是旧记录）\n' "$DSH_RUNTIME" "$_rt_act"
+    fi
+}
+
 do_status() {
     _layer=$(active_layer) || _layer=""
     if [ -z "$_layer" ]; then
@@ -515,17 +528,16 @@ do_status() {
     printf 'manifest  : %s\n' "${MANIFEST_FILE:-missing}"
     printf 'version   : %s\n' "$(version_state)"
     printf 'dsh       : %s\n' "$_proc"
-    _rt_act=$(runtime_actual) || _rt_act=""
-    if [ -n "$_rt_act" ]; then
-        printf 'runtime   : %s（run/dsh.json: %s）\n' "$DSH_RUNTIME" "$_rt_act"
-    else
-        printf 'runtime   : %s（未在运行）\n' "$DSH_RUNTIME"
-    fi
+    print_runtime_line
     if [ -f "$RUN_DIR/layers-rw" ]; then
         printf 'layers    : rw（只读挂载失败：版本层完整性保护缺失，见 ADR-009/ADR-029）\n'
     fi
     if [ -f "$RUN_DIR/dsh.json" ]; then
-        printf 'port      : %s\n' "$(json_num "$RUN_DIR/dsh.json" port)"
+        if pid_alive; then
+            printf 'port      : %s\n' "$(json_num "$RUN_DIR/dsh.json" port)"
+        else
+            printf 'port      : -（run/dsh.json 是旧记录：进程没在跑）\n'
+        fi
     fi
     printf 'bootstrap : %s\n' "$(boot_state)"
     printf 'mode      : local\n'
@@ -715,12 +727,7 @@ do_diag() {
     echo "== 被测对象 =="
     printf 'root      : %s\n' "$DSH_ROOT"
     printf 'rootfs    : %s\n' "$_rf"
-    _rt_act=$(runtime_actual) || _rt_act=""
-    if [ -n "$_rt_act" ]; then
-        printf 'runtime   : %s（run/dsh.json: %s）\n' "$DSH_RUNTIME" "$_rt_act"
-    else
-        printf 'runtime   : %s（未在运行）\n' "$DSH_RUNTIME"
-    fi
+    print_runtime_line
     echo
     echo "== 证据 =="
 
@@ -789,11 +796,16 @@ do_diag() {
     # 6) 端口 / 运行态  → E-L2D-PORT-001
     if [ -f "$RUN_DIR/dsh.json" ]; then
         _pt=$(json_num "$RUN_DIR/dsh.json" port)
-        if [ -n "$_pt" ]; then
-            printf 'port      : ✓ %s\n' "$_pt"
-        else
+        if ! pid_alive; then
+            # 容器崩了 / 被杀了：dsh.json 是上次留下的，端口上什么都没有。
+            # 旧实现只看「能不能读出数字」→ 死掉的容器照样全绿。
+            diag_add E-L2D-PORT-001
+            printf 'port      : ✗ run/dsh.json 在（port %s）但进程没了 —— 是上次运行留下的旧记录\n' "${_pt:-?}"
+        elif [ -z "$_pt" ]; then
             diag_add E-L2D-PORT-001
             printf 'port      : ✗ run/dsh.json 里没有 port\n'
+        else
+            printf 'port      : ✓ %s\n' "$_pt"
         fi
     elif pid_alive; then
         diag_add E-L2D-PORT-001

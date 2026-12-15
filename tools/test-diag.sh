@@ -48,6 +48,9 @@ export DSH_RUNTIME=fake
 export DSH_PATH_OVERRIDE=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 D() { DSH_ROOT="$1" sh "$SVC" diag; }
+# 起 / 停一个假实例：端口与运行态这两项证据的前提是「进程在」
+S() { DSH_ROOT="$1" sh "$SVC" start >/dev/null 2>&1; }
+X() { DSH_ROOT="$1" sh "$SVC" stop >/dev/null 2>&1; }
 
 # 造一个"看起来都正常"的现场：两层齐 + manifest 对齐 + rootfs 的 /dev/null 借 symlink
 # 指向真字符设备（CI 里没 root，不能 mknod——但 [ -c ] 会跟随符号链接，够用）
@@ -74,7 +77,15 @@ run_has "命中码里带着自证命令" 1 "自证 :" D "$T/A"
 echo
 echo "== 2) 一切正常：不许报故障（否则 diag 就是狼来了） =="
 mk_good "$T/B"
+S "$T/B"
 run_has "没发现已知故障" 0 "没发现已知故障" D "$T/B"
+X "$T/B"
+
+echo
+echo '== 2b) dsh.json 在但进程没了：那是上次留下的旧记录，必须报，不能全绿 =='
+mk_good "$T/B2"
+run_has "命中 E-L2D-PORT-001" 1 "E-L2D-PORT-001" D "$T/B2"
+run_has "明说进程没了" 1 "进程没了" D "$T/B2"
 
 echo
 echo "== 3) /dev 不可信 + 端口没报出 = 组合签名 SIG-NOT-ROOTFS =="
@@ -94,6 +105,7 @@ run_has "缺文件时明说不存在" 1 "不存在（rootfs 的 /dev 是空的�
 echo
 echo '== 4) 只命中一条、没有签名：必须说「没登记」，不许硬凑结论 =='
 mk_good "$T/E"
+S "$T/E"        # 先正常起起来（端口那项才是 ✓），再把闸门拧坏
 # 把 floor 抬到 installed 之上 → 版本闸门 deny below-floor → 只命中 E-L3S-VER-001。
 # 特意不用「删层」造单条：删层正好命中 SIG-MISSING，那是**登记过**的签名，
 # 测不出「没登记就别硬凑」这条底线。
@@ -102,10 +114,12 @@ printf '{"baked":"0.2.1-rc.4","floor":"0.9.9","container_rootfs":"%s/rootfs"}\n'
 run_has "单条命中仍 exit 1" 1 "E-L3S-VER-001" D "$T/E"
 run_has "没有签名就说没登记" 1 "还没登记" D "$T/E"
 run_not "不许凭空给签名" 1 "SIG-" D "$T/E"
+X "$T/E"
 
 echo
 echo "== 5) diag 必须只读（跑两遍不能改坏现场） =="
 mk_good "$T/F"
+S "$T/F"
 D "$T/F" >/dev/null 2>&1
 _before=$(cd "$T/F" && find . | sort)
 D "$T/F" >/dev/null 2>&1
@@ -115,6 +129,7 @@ if [ "$_before" = "$_after" ]; then
 else
     _no "diag 改动了现场" "before/after 不一致"
 fi
+X "$T/F"
 
 echo
 echo "== 6) 公开入口：dsh-ctl diag 应该透传，且不掺 cgroup 搬家噪声 =="

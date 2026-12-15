@@ -121,12 +121,12 @@
 
 ### `E-L2D-PORT-001` dsh 起来了但没在超时内报出端口
 
-- **症状**：start 返回 60；run/dsh.json 不存在；log/dsh.log 里可能有堆栈
+- **症状**：start 返回 60；或 run/dsh.json 还在但进程已经不在了；log/dsh.log 里可能有堆栈
 - **探针**：`tail -20 <DSH_ROOT>/log/dsh.log`
 - **期望**：看到 dsh 自己打印的启动行 `dsh web: http://127.0.0.1:<port>/?token=…`
 - **根因**：profile/依赖问题、端口被占、或 DSH_HOME 不可写；也可能是启动行格式变了
 - **处置**：看 dsh.log；确认 /root/.dsh 可写（0700）与 PATH 里有 node；必要时 RT_READY_TIMEOUT 调大
-- **易误判**：把 60 当成 payload 缺失（那是 30）
+- **易误判**：把 60 当成 payload 缺失（那是 30）；run/dsh.json 还在不代表容器在跑 —— 进程没了就是上次留下的旧记录
 - **相关**：ADR-029
 
 ### `E-L3S-PAY-001` payload 缺失或哈希不符（退出码 30）
