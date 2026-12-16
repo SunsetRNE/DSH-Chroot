@@ -1238,6 +1238,7 @@ idle ──► downloading ──► verifying ──► unpacking ──► rea
 - 解压走 **staging + 原子切换**：解到 `base/.staging-*/` → sha256 对账 → 改名 → 原子切 `active` 指针（ADR-009 的"先停后换"同样适用）。
 - **两层（2026-10-18 裁决）**：`base/node/`（Node 层，不随 DSH 版本变）+ `base/dsh-<baked>/`（DSH 层）；`active` 只指向 DSH 层。
   Node 层已装且版本相同则**复用不重装** —— 这是两层相对单层的唯一实质收益（省流量 / 省解压时间），代价是 `manifest.layers` 有两行哈希、bootstrap 要多一步判定。
+  2026-12-17 补：复用还要 `.layer` 的 sha256 与 inbox 的 tarball 相同。只看版本号时，同版本重烘的 node 层（1.0.27.3 加了 `libatomic.so.1`）永远换不上。
 - 任何一步失败：`active` **保持不动**，用户仍能用上一个版本。
 
 ### 决定 E：三条设备侧硬约束

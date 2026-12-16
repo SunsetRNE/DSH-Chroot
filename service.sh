@@ -1023,15 +1023,21 @@ do_bootstrap() {
         fi
     fi
 
-    # --- Node 层：已装且版本相同则复用（两层的收益就在这） ---
+    # --- Node 层：已装层的版本与内容哈希都和 inbox 的 tarball 相同才复用（两层的收益就在这） ---
+    # 只看版本号不够：同版本、不同内容的 node 层永远换不上。1.0.27.3 给 node 层加了 libatomic.so.1，
+    # 版本号没动；旧实现在这里「复用」，还把 .layer 的 sha256 改写成新 tarball 的哈希 —— 新层没装上，
+    # 下次自举却 already ready。真机 2026-12-17：已装旧 node 层的设备刷 1.0.28.3 后容器因缺 libatomic 起不来。
     boot_write running unpacking 60 "" "$_ver"
     _cur_ver=$(json_field "$NODE_DIR/.layer" version)
-    if node_ok && [ -n "$_cur_ver" ] && [ "$_cur_ver" = "$_node_ver" ]; then
-        log "Node 层已是 $_cur_ver，复用（不重装）"
-        # 版本相同就复用；只把「这份 tarball 的哈希」补进 .layer，下次对账才对得上
-        printf '{"layer":"node","version":"%s","sha256":"%s"}\n' "$_cur_ver" "$_node_sha" >"$NODE_DIR/.layer" 2>/dev/null || true
+    if node_ok && [ -n "$_cur_ver" ] && [ "$_cur_ver" = "$_node_ver" ] \
+        && [ -n "$_node_sha" ] && [ "$_node_sha" = "$_cur_node_sha" ]; then
+        log "Node 层已是 $_cur_ver（sha256 与 inbox 一致），复用（不重装）"
+        # 旧版本装出来的 .layer 可能是 666（umask 0）：复用不改内容，只把权限钉回 644
         chmod 644 "$NODE_DIR/.layer" 2>/dev/null || true
     else
+        if node_ok && [ "$_cur_ver" = "$_node_ver" ]; then
+            log "Node 层版本同为 $_cur_ver，但内容与 inbox 的 tarball 不同（已装 ${_cur_node_sha:-无 sha256} · inbox $_node_sha）→ 重装"
+        fi
         if ! install_node_layer "$_node_tar" "$_node_ver" "$_node_sha"; then
             boot_write failed unpacking 60 "switch-failed" ""; mark "BOOTSTRAP switch-failed"; return 40
         fi

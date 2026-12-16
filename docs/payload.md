@@ -1,7 +1,7 @@
 # payload 规范（两层版）
 
 > 模块 zip 装壳（< 1 MB），payload 装"真正的大件"。**payload 分两层**（2026-10-18 裁决）：
-> Node 层不随 DSH 版本变，DSH 层每个 `baked` 一份 —— 换 DSH 时 Node 层**复用、不重装**。
+> Node 层不随 DSH 版本变，DSH 层每个 `baked` 一份 —— 换 DSH 时 Node 层**复用、不重装**（版本与内容哈希都对得上才复用）。
 
 ---
 
@@ -12,7 +12,7 @@
 | **node** | node + npm + pnpm | `base/node/` | 换 Node 版本时 |
 | **dsh** | `@deepseek-ai/dsh` 完整树 + `bin/` wrapper | `base/dsh-<baked>/` | 每次换 DSH 基线 |
 
-`active` 只指向 **DSH 层名**（= `baked`）；Node 版本记录在 `base/node/.layer` 里，由 bootstrap 判定是否复用。
+`active` 只指向 **DSH 层名**（= `baked`）；Node 版本与 tarball 的 sha256 记录在 `base/node/.layer` 里，由 bootstrap 判定是否复用（两者都与 inbox 的 tarball 相同才复用）。
 
 ## 2. 产物：每层两件套（共 4 个文件）
 
@@ -109,7 +109,7 @@ node 层的 tarball sha256 与 pnpm 的 integrity 都在烘焙脚本里钉死。
 ```
 ① 旁挂清单 sha256            下载/投递后立刻算（每个层各自校验）
 ② 归档内 meta 与清单对账      layer / version|baked / pnpm 必须一致
-③ Node 层版本比对            已装版本与清单相同 -> 复用，不重装（两层的收益）
+③ Node 层版本与哈希比对      已装层的版本、sha256 都与 inbox 的 tarball 相同 -> 复用，不重装（两层的收益）；同版本不同哈希 -> 重装
 ④ 解包后层名与 active 指针    切换是 staging + 原子 rename
 ⑤ 容器内实际 dsh --version 与 baked 对账   ← 防"层与 manifest 说的不是一回事"
 ```
@@ -117,7 +117,7 @@ node 层的 tarball sha256 与 pnpm 的 integrity 都在烘焙脚本里钉死。
 ⑤ 是最容易跳过、也最重要的一道：它验证的不是"文件对不对"，而是"**跑起来的那个东西是不是它**"。
 
 **实现状态（2026-12-16）**：五道全部接线。① 缺旁挂清单直接 exit 30（此前没有清单就完全不校验）；② 归档里没有
-`<kind>.meta.json` 或与清单不一致 exit 30；③ ④ 早已有；⑤ 在 `start` 挂载完成后、起 dsh 之前跑一次容器内
+`<kind>.meta.json` 或与清单不一致 exit 30；③ 2026-12-17 起连 sha256 一起比（只看版本号时，同版本重烘的 node 层永远换不上）；④ 早已有；⑤ 在 `start` 挂载完成后、起 dsh 之前跑一次容器内
 `dsh --version`，与层的 `.layer` 版本不符就 exit 60。`manifest.layers` 的比对也接上了
 （`guards.verify_layer_hashes`；值是 `REPLACE_ME` 的开发包跳过并明说）。
 

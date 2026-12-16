@@ -347,7 +347,7 @@ if [ $? -eq 0 ]; then _ok "stdin 被钉住时不阻塞"; else _no "非交互" "�
 
 echo
 echo "== 6) 两层复用：换 DSH 版本时 Node 层不该重装（不删 bootstrap.json 也得换得动）"
-_node_ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$T/base/node/.layer" 2>/dev/null)
+_node_layer=$(cat "$T/base/node/.layer" 2>/dev/null)
 make_layer dsh 0.2.1-rc.2 "$PKG"
 SVC_RUN install "$PKG/dsh-0.2.1-rc.2.tar.gz" >/dev/null 2>&1
 SVC_RUN install "$PKG/dsh.json" >/dev/null 2>&1
@@ -358,16 +358,61 @@ if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q '复用'; then
 else
     _no "Node 层复用" "rc=$_rc；$_out"
 fi
-if [ "$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$T/base/node/.layer" 2>/dev/null)" = "$_node_ver" ]; then
-    _ok "Node 层版本标记未变（.layer 只补了 sha256）"
+if [ "$(cat "$T/base/node/.layer" 2>/dev/null)" = "$_node_layer" ]; then
+    _ok "Node 层的 .layer 一个字节都没被改写（复用不重写）"
 else
-    _no "Node 层标记" "版本被意外改写"
+    _no "Node 层标记" ".layer 被改写：$_node_layer → $(cat "$T/base/node/.layer" 2>/dev/null)"
 fi
 if [ "$(cat "$T/active" 2>/dev/null)" = "0.2.1-rc.2" ]; then
     _ok "active 切到 0.2.1-rc.2"
 else
     _no "active 切换" "实得 $(cat "$T/active" 2>/dev/null)"
 fi
+
+echo
+echo "== 6.1) Node 层复用要看内容：同版本、不同哈希 → 重装（不是复用）=="
+# 真机 2026-12-17：1.0.27.3 给 node 层加了 libatomic.so.1，版本号没动。旧实现只看版本号就「复用」，
+# 还把 .layer 的 sha256 改写成新 tarball 的哈希 —— 新层永远换不上，之后永远 already ready，
+# 已装旧 node 层的设备刷 1.0.28.3 后容器因缺 libatomic 起不来。
+PKG6=$(mktemp -d /tmp/dsh-pkg6.XXXXXX)
+_t6=$(mktemp -d)
+mkdir -p "$_t6/bin" "$_t6/lib"
+printf '#!/bin/sh\necho stub-node\n' >"$_t6/bin/stub"
+chmod +x "$_t6/bin/stub"
+printf 'fake libatomic\n' >"$_t6/lib/libatomic.so.1"
+printf '{"schema":1,"layer":"node","created_at":1704067200,"version":"24.19.0","pnpm":"11.28.5"}\n' >"$_t6/node.meta.json"
+(cd "$_t6" && tar -czf "$PKG6/node-24.19.0.tar.gz" .)
+printf '{"schema":1,"layer":"node","version":"24.19.0","pnpm":"11.28.5","sha256":"%s"}\n' \
+    "$(sha256sum "$PKG6/node-24.19.0.tar.gz" | cut -d' ' -f1)" >"$PKG6/node.json"
+rm -rf "$_t6"
+_layer_sha() { sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p' "$T/base/node/.layer" 2>/dev/null; }
+SVC_RUN install "$PKG6/node-24.19.0.tar.gz" >/dev/null 2>&1
+SVC_RUN install "$PKG6/node.json" >/dev/null 2>&1
+_out=$(sh "$SVC" bootstrap --offline 2>&1); _rc=$?
+if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q '重装' && ! printf '%s' "$_out" | grep -q '复用'; then
+    _ok "同版本、不同哈希：Node 层重装（没有复用）"
+else
+    _no "同版本不同哈希没重装" "rc=$_rc；$_out"
+fi
+if [ -f "$T/base/node/lib/libatomic.so.1" ] \
+   && [ "$(_layer_sha)" = "$(sha256sum "$PKG6/node-24.19.0.tar.gz" | cut -d' ' -f1)" ]; then
+    _ok "装上的是 inbox 里那份新层（lib/ 在、.layer 的 sha256 = 新 tarball）"
+else
+    _no "新层没装上" ".layer: $(cat "$T/base/node/.layer" 2>/dev/null)；base/node: $(ls "$T/base/node" 2>/dev/null | tr '\n' ' ')"
+fi
+run_has "再自举一次 -> 10（新层已对账）" 10 "already ready" SVC_RUN bootstrap --offline
+# 换回原来那份（版本还是 24.19.0，哈希又不同）：照样重装，lib/ 不该留在层里
+SVC_RUN install "$PKG/node-24.19.0.tar.gz" >/dev/null 2>&1
+SVC_RUN install "$PKG/node.json" >/dev/null 2>&1
+_out=$(sh "$SVC" bootstrap --offline 2>&1); _rc=$?
+if [ "$_rc" -eq 0 ] && [ ! -e "$T/base/node/lib/libatomic.so.1" ] \
+   && [ "$(_layer_sha)" = "$(sha256sum "$PKG/node-24.19.0.tar.gz" | cut -d' ' -f1)" ]; then
+    _ok "换回原来的 tarball：哈希不同，照样重装"
+else
+    _no "换回原层没重装" "rc=$_rc；$_out"
+fi
+run_has "恢复后幂等 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
+rm -rf "$PKG6" 2>/dev/null || true
 
 echo
 echo "== 6.5) 幂等靠对账，不靠「一旦 ready 就永远回 10」"
