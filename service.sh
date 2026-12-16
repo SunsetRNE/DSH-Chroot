@@ -341,7 +341,7 @@ version_state() {
 # 挂载表（最小集：够把 DSH 起起来就够，其余按功能落地再加，见 ADR-029 决定 C）
 #   base/node      ro → <rootfs>/opt/dsh/node
 #   base/dsh-<ver> ro → <rootfs>/opt/dsh/current
-#   data/.dsh      rw → <rootfs>/root/.dsh      ← DSH_HOME（0700）
+#   data/.dsh      rw → <rootfs>/root/.dsh      ← DSH_HOME（data/ 与 .dsh 都是 0700）
 #   proc              → <rootfs>/proc
 #   tmpfs             → <rootfs>/dev            ← 每次起容器重建
 #   devpts            → <rootfs>/dev/pts
@@ -584,6 +584,16 @@ rt_runtime_opts() { # 设置 RT_CMD / RT_PROFILE / RT_PORT
     return 0
 }
 
+# 起容器前准备挂载点。壳跑在 umask 0 下（开机钩子、root shell），mkdir -p 落成的目录是 777。
+# 宿主侧：data/ 是 777 时，能进 /data/local 的任何应用都能把 .dsh 整个改名换掉（改名只看父目录的写权限），
+# 壳随后会把换掉的那份 bind 进容器给 root 跑 —— data/ 与 .dsh 一起钉成 700。
+rt_prepare_dirs() { # $1=rootfs
+    _pd=$1
+    mkdir -p "$DSH_HOME_HOST" 2>/dev/null || true
+    chmod 700 "$DSH_ROOT/data" "$DSH_HOME_HOST" 2>/dev/null || true
+    mkdir -p "$_pd$RT_NODE" "$_pd$RT_DSH" "$_pd$RT_HOME_IN" "$_pd/proc" 2>/dev/null || true
+}
+
 rt_real_start() {
     rt_runtime_opts
     _r=$(rt_container_rootfs)
@@ -595,9 +605,7 @@ rt_real_start() {
         log "runtime: $_r 不像 rootfs（缺 /bin/sh）"
         return 1
     fi
-    mkdir -p "$DSH_HOME_HOST" 2>/dev/null || true
-    chmod 700 "$DSH_HOME_HOST" 2>/dev/null || true
-    mkdir -p "$_r$RT_NODE" "$_r$RT_DSH" "$_r$RT_HOME_IN" "$_r/proc" 2>/dev/null || true
+    rt_prepare_dirs "$_r"
 
     rt_mounts_down                     # 清上一次的残留（幂等）
     rm -f "$RUN_DIR/layers-rw" 2>/dev/null || true

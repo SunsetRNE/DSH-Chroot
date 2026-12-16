@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.30.3（未发布）
+
+- **`DSH_ROOT/data` 不再是 777** —— 壳在 umask 0 下 `mkdir -p data/.dsh`，只把 `.dsh` 钉成 700，中间目录 `data` 落成 777：能进 `/data/local` 的任何应用都能把 `.dsh` 整个改名换掉（改名只看父目录的写权限），壳随后把它 bind 进容器给 root 跑。现在起容器前 `data/` 与 `.dsh` 一起钉成 700，已有的 777 也会被收紧。契约测试 11h（133 → 135）。
+
 ## v1.0.29.3（未发布）
 
 - **Node 层复用要看内容哈希，不只看版本号** —— 自举里「已装 node 层的版本与 `node.json` 相同就复用」只看版本号，还把 `.layer` 的 sha256 改写成新 tarball 的哈希。1.0.27.3 给 node 层加了 `libatomic.so.1`（版本号没动），已装旧 node 层的设备刷 1.0.28.3 后自举「复用」：新层没换上，`.layer` 却已写着新哈希，之后永远 `already ready`，容器因缺 libatomic 起不来（真机 2026-12-17，这台设备是手动删掉 `base/node` 再 `bootstrap --offline` 才恢复的）。现在 `.layer` 的 sha256 与 inbox tarball 的 sha256 相同才复用，不同就重装；复用不再改写 `.layer`。契约测试 6.1：同版本、不同哈希 → 重装（128 → 133）。

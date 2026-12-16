@@ -907,6 +907,40 @@ else
 fi
 
 echo
+echo "== 11h) 起容器前的挂载点：umask 0 下 data/ 不许别人写 =="
+# 真机 2026-12-17：data/ 落成 777（壳只把 data/.dsh 钉成 700）—— 能进 /data/local 的任何应用都能把
+# .dsh 整个改名换掉（改名只看父目录的写权限），壳随后把它 bind 进容器给 root 跑。
+# 真容器要 root：把 rt_prepare_dirs 的原文抽出来单跑（与 service.sh 里是同一段文本）。
+T7=$(mktemp -d /tmp/dsh-dirs.XXXXXX)
+sed -n '/^rt_prepare_dirs()/,/^}/p' "$SVC" >"$T7/dirs.sh"
+(
+    umask 000
+    DSH_ROOT="$T7"; DSH_HOME_HOST="$T7/data/.dsh"
+    RT_ROOT=/opt/dsh; RT_NODE=$RT_ROOT/node; RT_DSH=$RT_ROOT/current; RT_HOME_IN=/root/.dsh
+    . "$T7/dirs.sh"
+    rt_prepare_dirs "$T7/rootfs"
+) >/dev/null 2>&1
+_bad=""
+for _p in data:700 data/.dsh:700; do
+    _want=${_p##*:}
+    _got=$(_mode_of "$T7/${_p%%:*}")
+    [ "$_got" = "$_want" ] || _bad="$_bad ${_p%%:*}=$_got(要 $_want)"
+done
+if [ -z "$_bad" ] && [ -d "$T7/rootfs/opt/dsh/node" ] && [ -d "$T7/rootfs/opt/dsh/current" ] \
+   && [ -d "$T7/rootfs/root/.dsh" ]; then
+    _ok "umask 0 下 data/ 与 data/.dsh 都是 700，rootfs 里的挂载点都建出来了"
+else
+    _no "起容器前的挂载点" "不对:$_bad；rootfs: $(find "$T7/rootfs" 2>/dev/null | tr '\n' ' ')"
+fi
+# 接线：rt_real_start 真的调它（静态检查）
+if sed -n '/^rt_real_start()/,/^}/p' "$SVC" | grep -q 'rt_prepare_dirs "\$_r"'; then
+    _ok "rt_real_start 调 rt_prepare_dirs"
+else
+    _no "rt_prepare_dirs 没接上" "$(grep -n 'rt_prepare_dirs' "$SVC" | tr '\n' ' ')"
+fi
+rm -rf "$T7" 2>/dev/null || true
+
+echo
 echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="
 # 按 customize.sh 的结果把壳落到 DSH_ROOT，再原样跑模块的开机钩子
 T2=$(mktemp -d /tmp/dsh-boot.XXXXXX)
