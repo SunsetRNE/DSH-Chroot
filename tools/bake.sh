@@ -117,10 +117,13 @@ cp "$ATOMIC_REAL" "$NODE_STAGE/lib/$(basename "$ATOMIC_REAL")"
 ln -sf "$(basename "$ATOMIC_REAL")" "$NODE_STAGE/lib/libatomic.so.1"
 [ -e "$NODE_STAGE/lib/libatomic.so.1" ] || fail "libatomic 没放进 node 层"
 ATOMIC_PKG=$(dpkg-query -W -f='${Version}' libatomic1 2>/dev/null || echo 未知)
-# node 必须真的从层里加载它（LD_LIBRARY_PATH 先于系统默认目录）
-_atomic_from=$(LD_DEBUG=libs LD_LIBRARY_PATH="$NODE_STAGE/lib" node -e '' 2>&1 | grep -m1 'trying file=.*libatomic' || true)
+# node 必须真的从层里加载它（LD_LIBRARY_PATH 先于系统默认目录）：让 ld.so 报出解析到的实际文件。
+# 2026-12-16 第一次烘焙：这里写的是 PATH 里的 node —— 那时 PATH 还没指向 node 层，用的是烘焙机
+# 自带的 node，它不依赖 libatomic，自检落空。必须用 node 层自己的二进制。
+_atomic_from=$(LD_TRACE_LOADED_OBJECTS=1 LD_LIBRARY_PATH="$NODE_STAGE/lib" "$NODE_STAGE/bin/node" 2>&1 |
+    grep -m1 'libatomic.so.1 =>' || true)
 case $_atomic_from in
-    *"$NODE_STAGE/lib/"*) ;;
+    *" $NODE_STAGE/lib/"*) ;;
     *) fail "node 没有从 node 层加载 libatomic（实得：${_atomic_from:-空}）" ;;
 esac
 printf 'libatomic %s（libatomic1 %s）→ node 层 lib/libatomic.so.1\n' "$(basename "$ATOMIC_REAL")" "$ATOMIC_PKG"
