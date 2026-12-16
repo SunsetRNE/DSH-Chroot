@@ -761,6 +761,85 @@ fi
 rm -rf "$T5" "$PKG5" 2>/dev/null || true
 
 echo
+echo "== 11f) 容器里的解析器：/etc/resolv.conf 不可用时补一份，停容器时撤掉自己建的 =="
+# 真机 2026-12-16：rootfs 的 /etc/resolv.conf 是指向 /run/systemd/resolve/stub-resolv.conf 的
+# 悬空符号链接，容器里 DNS / TLS 全断（lookup EAI_AGAIN、https fetch failed）。
+# rt_real_start 要 root + 真容器，这里把两个函数的原文抽出来单跑（与 service.sh 里是同一段文本）。
+sed -n '/^rt_resolv_up()/,/^}/p;/^rt_resolv_down()/,/^}/p' "$SVC" >"$T/resolv.sh"
+T6=$(mktemp -d /tmp/dsh-resolv.XXXXXX)
+mkdir -p "$T6/a/etc" "$T6/b/etc" "$T6/c/etc" "$T6/d/etc"
+ln -s /run/systemd/resolve/stub-resolv.conf "$T6/a/etc/resolv.conf"
+printf 'nameserver 9.9.9.9\n' >"$T6/b/etc/resolv.conf"
+# (d) 的链接指到 rootfs 外面一个独一无二的文件：它要是被写出来，就说明壳被链接骗了
+_esc="dsh-resolv-escape.$$"
+ln -s "../../../../$_esc" "$T6/d/etc/resolv.conf"
+(
+    . "$T/resolv.sh"
+    rt_container_rootfs() { printf '%s' "$RF6"; }
+    # (a) 悬空符号链接：把目标文件建出来；停容器时撤干净
+    RF6="$T6/a"; RUN_DIR="$T6/a-run"; mkdir -p "$RUN_DIR"
+    rt_resolv_up "$T6/a"; _rc=$?
+    if [ "$_rc" -eq 0 ] && [ -s "$T6/a/run/systemd/resolve/stub-resolv.conf" ] && [ -f "$RUN_DIR/.resolv" ] \
+       && grep -q '^nameserver 8.8.8.8' "$T6/a/run/systemd/resolve/stub-resolv.conf"; then
+        _ok "悬空链接：目标文件建出来了"
+    else
+        _no "悬空链接没补上" "rc=$_rc"
+    fi
+    rt_resolv_down
+    if [ ! -e "$T6/a/run/systemd/resolve/stub-resolv.conf" ] && [ ! -e "$RUN_DIR/.resolv" ] \
+       && [ ! -d "$T6/a/run/systemd" ]; then
+        _ok "停容器：文件、标记、为它建的空目录都撤了"
+    else
+        _no "停容器后有残留" "$(find "$T6/a/run" "$RUN_DIR" 2>/dev/null | tr '\n' ' ')"
+    fi
+    # (b) 已有可用配置：不动
+    RF6="$T6/b"; RUN_DIR="$T6/b-run"; mkdir -p "$RUN_DIR"
+    rt_resolv_up "$T6/b"
+    if [ "$(cat "$T6/b/etc/resolv.conf" 2>/dev/null)" = "nameserver 9.9.9.9" ] && [ ! -e "$RUN_DIR/.resolv" ]; then
+        _ok "已有配置原样不动"
+    else
+        _no "已有配置被改了" "$(cat "$T6/b/etc/resolv.conf" 2>/dev/null)"
+    fi
+    # (c) 根本没有：建一个普通文件；停容器时撤掉
+    RF6="$T6/c"; RUN_DIR="$T6/c-run"; mkdir -p "$RUN_DIR"
+    rt_resolv_up "$T6/c"; _rc=$?
+    if [ "$_rc" -eq 0 ] && [ -f "$T6/c/etc/resolv.conf" ] && grep -q '^nameserver 8.8.4.4' "$T6/c/etc/resolv.conf"; then
+        _ok "没有 resolv.conf：建出普通文件"
+    else
+        _no "没有 resolv.conf 时没建" "rc=$_rc"
+    fi
+    rt_resolv_down
+    if [ ! -e "$T6/c/etc/resolv.conf" ] && [ ! -e "$RUN_DIR/.resolv" ]; then
+        _ok "停容器：普通文件撤了"
+    else
+        _no "停容器后普通文件还在" "$(ls -l "$T6/c/etc/resolv.conf" 2>&1 | tail -1)"
+    fi
+    # (d) 链接目标带 ..（会引到 rootfs 外面）：拒绝，一个字节都不写
+    RF6="$T6/d"; RUN_DIR="$T6/d-run"; mkdir -p "$RUN_DIR"
+    rt_resolv_up "$T6/d"; _rc=$?
+    if [ "$_rc" -ne 0 ] && [ ! -e "$RUN_DIR/.resolv" ] && [ ! -e "$T6/d/etc/resolv.conf" ] \
+       && [ ! -e "$(dirname "$(dirname "$T6")")/$_esc" ]; then
+        _ok "链接带 .. 的：拒绝，没写到 rootfs 外面"
+    else
+        _no "带 .. 的链接没被拒绝" "rc=$_rc"
+    fi
+) >"$T6/out" 2>&1
+while IFS= read -r _l; do
+    case $_l in
+        "  ok   "*) PASS=$((PASS + 1)) ;;
+        "  FAIL "*) FAIL=$((FAIL + 1)) ;;
+    esac
+    printf '%s\n' "$_l"
+done <"$T6/out"
+# 接线：起容器时补、卸挂载时撤（静态检查）
+if grep -q 'rt_resolv_up "\$_r"' "$SVC" && sed -n '/^rt_mounts_down()/,/^}/p' "$SVC" | grep -q 'rt_resolv_down'; then
+    _ok "start 补解析器，rt_mounts_down 撤"
+else
+    _no "解析器没接上" "$(grep -n 'rt_resolv_up "\$_r"\|rt_resolv_down' "$SVC" | tr '\n' ' ')"
+fi
+rm -rf "$T6" 2>/dev/null || true
+
+echo
 echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="
 # 按 customize.sh 的结果把壳落到 DSH_ROOT，再原样跑模块的开机钩子
 T2=$(mktemp -d /tmp/dsh-boot.XXXXXX)

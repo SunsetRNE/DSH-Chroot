@@ -439,8 +439,59 @@ rt_bind() { # $1=src $2=dst $3=ro|rw
 rt_mounts_down() {
     _r=$(rt_container_rootfs)
     [ -n "$_r" ] || return 0
+    rt_resolv_down
     for _m in "$_r$RT_HOME_IN" "$_r$RT_DSH" "$_r$RT_NODE" "$_r/dev/pts" "$_r/dev" "$_r/proc"; do
         umount -l "$_m" 2>/dev/null || true
+    done
+    return 0
+}
+
+# 容器里的 DNS。rootfs 的 /etc/resolv.conf 常常是悬空符号链接（chroot-distro 的 rootfs 指向
+# /run/systemd/resolve/stub-resolv.conf，那个文件只在 chroot-distro 自己的挂载流程里存在）。
+# 壳起容器时没人给解析器，容器里的 DSH 就解析不了任何域名 —— 真机 2026-12-16 实测：
+# lookup EAI_AGAIN、https fetch failed。这里起容器时补一份，停容器时撤掉自己建的。
+# nameserver 与 chroot-distro 写进 rootfs 的一致（8.8.8.8 / 8.8.4.4）。
+rt_resolv_up() { # $1=rootfs
+    _rf=$1
+    _rcf="$_rf/etc/resolv.conf"
+    if [ -L "$_rcf" ]; then
+        _tgt=$(readlink "$_rcf" 2>/dev/null)
+        [ -n "$_tgt" ] || return 1
+        case $_tgt in /*) ;; *) _tgt="/etc/$_tgt" ;; esac
+        # 链接目标不许带 ..：壳是 root，绝不能被一条链接引到 rootfs 外面去写文件
+        case $_tgt in *..*) return 1 ;; esac
+        _abs="$_rf$_tgt"
+    else
+        _tgt="/etc/resolv.conf"
+        _abs="$_rcf"
+    fi
+    # 已有可用配置就不动。按 rootfs 里的实际目标判：不能跟着绝对链接跑到宿主机的同名路径去
+    # （宿主没有、容器里也没有 ≠ 容器里有）。存在的非空文件算可用；悬空链接、目录、空文件不算。
+    [ -s "$_abs" ] && return 0
+    _had=0
+    [ -e "$_abs" ] && _had=1
+    mkdir -p "$(dirname "$_abs")" 2>/dev/null || return 1
+    (umask 022; printf 'nameserver 8.8.8.8\nnameserver 8.8.4.4\n' >"$_abs") 2>/dev/null || return 1
+    # 只记自己新建的文件：停容器时撤掉；本来就有的（空文件）填了就留着
+    [ "$_had" -eq 0 ] && (umask 077; printf '%s\n' "$_tgt" >"$RUN_DIR/.resolv") 2>/dev/null
+    return 0
+}
+
+rt_resolv_down() {
+    _mk="$RUN_DIR/.resolv"
+    [ -f "$_mk" ] || return 0
+    _rel=$(cat "$_mk" 2>/dev/null)
+    rm -f "$_mk" 2>/dev/null || true
+    _r=$(rt_container_rootfs)
+    [ -n "$_r" ] && [ -n "$_rel" ] || return 0
+    case $_rel in /*) ;; *) return 0 ;; esac
+    case $_rel in *..*) return 0 ;; esac
+    rm -f "$_r$_rel" 2>/dev/null || true
+    # 顺手清掉为它建的空目录（rmdir 只删空目录，删不掉就算了）
+    _d=$(dirname "$_r$_rel")
+    while [ "$_d" != "$_r" ] && [ "${_d#"$_r"}" != "$_d" ]; do
+        rmdir "$_d" 2>/dev/null || break
+        _d=$(dirname "$_d")
     done
     return 0
 }
@@ -548,6 +599,7 @@ rt_real_start() {
     rt_mounts_down                     # 清上一次的残留（幂等）
     rm -f "$RUN_DIR/layers-rw" 2>/dev/null || true
     rt_mounts_up "$_r" || { rt_mounts_down; return 1; }
+    rt_resolv_up "$_r" || log "runtime: ⚠️ 容器里没有可用的 /etc/resolv.conf，DNS 不可用"
     if _fsum=$(rt_foreign_summary "$_r"); then
         log "runtime: ⚠️ rootfs 下有 $_fsum 壳没登记的挂载（chroot-distro 的 android-bind？）—— 容器里的进程能碰到它们"
     fi

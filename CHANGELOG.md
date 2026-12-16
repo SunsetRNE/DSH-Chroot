@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.26.3（未发布）
+
+- **起容器时给容器一份解析器** —— rootfs 的 `/etc/resolv.conf` 常常是悬空符号链接（chroot-distro 的 rootfs 指向 `/run/systemd/resolve/stub-resolv.conf`，那个文件只在 chroot-distro 自己的挂载流程里存在），壳起容器时没人给解析器。真机 2026-12-16 实测：容器里 `lookup` 报 EAI_AGAIN、https `fetch failed`，DSH 访问不了任何模型 API。现在起容器时若 `/etc/resolv.conf` 不可用（悬空链接 / 不存在 / 空文件），就按 rootfs 里的实际目标补一份 nameserver（8.8.8.8 / 8.8.4.4，与 chroot-distro 写进 rootfs 的一致），停容器时撤掉自己建的；已有可用配置一律不动；链接目标带 `..` 的拒绝，不往 rootfs 外面写。契约测试 11f（7 条，120 → 127）。
+
 ## v1.0.25.3（未发布）
 
 - **基线不许别人写：层目录 / `.layer` / `active` 显式权限** —— 自举在 umask 0 下跑（开机钩子、root shell），staging 目录与直接重定向出来的文件落成 777 / 666。真机 2026-12-16 实测：`base/node` 与 `base/dsh-0.3.0-rc.2` 是 777，`active` 与两份 `.layer` 是 666 —— 任何应用都能换掉层里的 `bin/node`、`bin/dsh`，而模块会以 root 运行它。现在 `promote_layer` 后钉 755，两份 `.layer` 与 `active` 钉 644，壳自己建的 `state` / `base` / `inbox` 钉 755、`run` / `log` 钉 700（与 customize.sh 一致）。契约测试 11e：umask 0 下自举，10 个路径逐个对权限（119 → 120 条）。
