@@ -765,6 +765,8 @@ echo "== 11f) 容器里的解析器：/etc/resolv.conf 不可用时补一份，�
 # 真机 2026-12-16：rootfs 的 /etc/resolv.conf 是指向 /run/systemd/resolve/stub-resolv.conf 的
 # 悬空符号链接，容器里 DNS / TLS 全断（lookup EAI_AGAIN、https fetch failed）。
 # rt_real_start 要 root + 真容器，这里把两个函数的原文抽出来单跑（与 service.sh 里是同一段文本）。
+# 2026-12-17：8.8.8.8 / 8.8.4.4 在真机当前网络（5G + Clash）下从容器直连全部超时，改成四个、国内在前；
+# 这里按整份内容逐字对（顺序也算）。
 sed -n '/^rt_resolv_up()/,/^}/p;/^rt_resolv_down()/,/^}/p' "$SVC" >"$T/resolv.sh"
 T6=$(mktemp -d /tmp/dsh-resolv.XXXXXX)
 mkdir -p "$T6/a/etc" "$T6/b/etc" "$T6/c/etc" "$T6/d/etc"
@@ -776,11 +778,15 @@ ln -s "../../../../$_esc" "$T6/d/etc/resolv.conf"
 (
     . "$T/resolv.sh"
     rt_container_rootfs() { printf '%s' "$RF6"; }
+    _want_ns="nameserver 223.5.5.5
+nameserver 119.29.29.29
+nameserver 8.8.8.8
+nameserver 1.1.1.1"
     # (a) 悬空符号链接：把目标文件建出来；停容器时撤干净
     RF6="$T6/a"; RUN_DIR="$T6/a-run"; mkdir -p "$RUN_DIR"
     rt_resolv_up "$T6/a"; _rc=$?
     if [ "$_rc" -eq 0 ] && [ -s "$T6/a/run/systemd/resolve/stub-resolv.conf" ] && [ -f "$RUN_DIR/.resolv" ] \
-       && grep -q '^nameserver 8.8.8.8' "$T6/a/run/systemd/resolve/stub-resolv.conf"; then
+       && [ "$(cat "$T6/a/run/systemd/resolve/stub-resolv.conf" 2>/dev/null)" = "$_want_ns" ]; then
         _ok "悬空链接：目标文件建出来了"
     else
         _no "悬空链接没补上" "rc=$_rc"
@@ -803,7 +809,8 @@ ln -s "../../../../$_esc" "$T6/d/etc/resolv.conf"
     # (c) 根本没有：建一个普通文件；停容器时撤掉
     RF6="$T6/c"; RUN_DIR="$T6/c-run"; mkdir -p "$RUN_DIR"
     rt_resolv_up "$T6/c"; _rc=$?
-    if [ "$_rc" -eq 0 ] && [ -f "$T6/c/etc/resolv.conf" ] && grep -q '^nameserver 8.8.4.4' "$T6/c/etc/resolv.conf"; then
+    if [ "$_rc" -eq 0 ] && [ -f "$T6/c/etc/resolv.conf" ] \
+       && [ "$(cat "$T6/c/etc/resolv.conf" 2>/dev/null)" = "$_want_ns" ]; then
         _ok "没有 resolv.conf：建出普通文件"
     else
         _no "没有 resolv.conf 时没建" "rc=$_rc"

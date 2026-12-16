@@ -450,7 +450,9 @@ rt_mounts_down() {
 # /run/systemd/resolve/stub-resolv.conf，那个文件只在 chroot-distro 自己的挂载流程里存在）。
 # 壳起容器时没人给解析器，容器里的 DSH 就解析不了任何域名 —— 真机 2026-12-16 实测：
 # lookup EAI_AGAIN、https fetch failed。这里起容器时补一份，停容器时撤掉自己建的。
-# nameserver 与 chroot-distro 写进 rootfs 的一致（8.8.8.8 / 8.8.4.4）。
+# nameserver 写四个、国内的在前：真机 2026-12-17（5G 蜂窝 + Clash，无 Wi-Fi）实测，容器里直连
+# 8.8.8.8 / 8.8.4.4 / 1.1.1.1 全部超时，223.5.5.5 / 119.29.29.29 正常 —— chroot-distro 写进
+# rootfs 的那两个（8.8.8.8 / 8.8.4.4）在这种网络下容器里一个域名都解析不了。glibc 按顺序试。
 rt_resolv_up() { # $1=rootfs
     _rf=$1
     _rcf="$_rf/etc/resolv.conf"
@@ -471,7 +473,8 @@ rt_resolv_up() { # $1=rootfs
     _had=0
     [ -e "$_abs" ] && _had=1
     mkdir -p "$(dirname "$_abs")" 2>/dev/null || return 1
-    (umask 022; printf 'nameserver 8.8.8.8\nnameserver 8.8.4.4\n' >"$_abs") 2>/dev/null || return 1
+    (umask 022; printf 'nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 8.8.8.8\nnameserver 1.1.1.1\n' \
+        >"$_abs") 2>/dev/null || return 1
     # 只记自己新建的文件：停容器时撤掉；本来就有的（空文件）填了就留着
     [ "$_had" -eq 0 ] && (umask 077; printf '%s\n' "$_tgt" >"$RUN_DIR/.resolv") 2>/dev/null
     return 0

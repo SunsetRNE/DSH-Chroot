@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.28.3（未发布）
+
+- **容器解析器不再只写 8.8.8.8 / 8.8.4.4** —— 1.0.26.3 补的那份解析器把 nameserver 写死成 chroot-distro 的那两个地址。真机 2026-12-17（5G 蜂窝 + Clash，没有 Wi-Fi）实测：容器里直连 8.8.8.8 / 8.8.4.4 / 1.1.1.1 / 9.9.9.9 全部超时，223.5.5.5 / 119.29.29.29 / 114.114.114.114 / 1.2.4.8 正常，127.0.0.1（netd 的本地解析）不通 —— 解析器文件补上了，容器里的 DSH 还是一个域名都解析不了（`lookup EAI_AGAIN`、`https fetch failed`）。现在写四个、国内的在前：`223.5.5.5` / `119.29.29.29` / `8.8.8.8` / `1.1.1.1`，glibc 按顺序试。契约测试 11f 改为按整份内容逐字对（顺序也算）。已有可用配置仍然一律不动。
+
 ## v1.0.27.3（未发布）
 
 - **node 层自带 `libatomic.so.1`，容器里不再缺库** —— Node 26 的官方 arm64 二进制依赖 `libatomic.so.1`，chroot-distro 的精简 rootfs 里没有。真机 2026-12-16 实测：自举通过、`status` 报 `ok (baked)`，可一启动就失败 —— 「容器内 dsh --version = 空」，`log/dsh.log` 里是 `node: error while loading shared libraries: libatomic.so.1`。当时只能在 rootfs 里 `apt-get install libatomic1` 临时绕过，而 rootfs 不归模块管、每换一次 rootfs 就再坏一次。现在 node 层的 `lib/` 带一份 `libatomic.so.1`（烘焙机 Ubuntu 24.04 的 `libatomic1` 14.2.0-4ubuntu2~24.04.2，原样，sha256 `624af9ad…`），壳进容器的两处（版本校验、正式启动）都带 `LD_LIBRARY_PATH=/opt/dsh/node/lib`。真机 rootfs 里预演过：把 rootfs 的 libatomic 藏起来、只给这一个路径，`node v26.15.0` 照常起。许可证 GPL-3.0-or-later + GCC Runtime Library Exception 3.1，已写进 `NOTICE`。
