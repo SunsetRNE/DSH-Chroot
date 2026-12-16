@@ -1,0 +1,43 @@
+name: bake
+
+# payload 两层的烘焙（docs/payload.md §4 / §8）。只手动触发：一次运行要十几分钟，
+# 而且产物（node 层 + dsh 层 + 安装树基准）要人工回写，不该跟着每次 push 跑。
+#
+# 为什么要 arm64：层里的原生模块（node-pty / koffi）只有 glibc 的 linux-arm64 预编译，
+# 烘焙机必须与容器发行版同架构。公开仓库用 GitHub 托管的 arm64 机不计费。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bake
+  cancel-in-progress: false
+
+jobs:
+  bake:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 烘焙 payload 两层
+        run: sh tools/bake.sh
+
+      - name: 烘焙报告
+        if: always()
+        run: cat build/bake/out/bake-report.txt >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+
+      - name: 上传 payload 与安装树基准
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: payload-${{ github.sha }}
+          path: build/bake/out
+          if-no-files-found: warn
+          retention-days: 90

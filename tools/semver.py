@@ -130,15 +130,18 @@ def decide(installed, floor, baked):
         return ("deny", "invalid-manifest", 0)
     if _compare_parsed(pi, pf) < 0:
         return ("deny", "below-floor", 0)
+    # 通道判据只看 installed 自己的预发布首段，不比大小（ADR-023）：
+    # 低于 baked 的 alpha / beta 同样要安全模式
+    first = pi[3][0] if pi[3] else None
+    safe = 0 if (first is None or first == "rc") else 1
     c = _compare_parsed(pi, pb)
     if c < 0:
-        return ("ok", "older-than-baked", 0)
+        return ("ok", "older-than-baked", safe)
     if c == 0:
-        return ("ok", "baked", 0)
-    first = pi[3][0] if pi[3] else None
+        return ("ok", "baked", safe)
     if first == "alpha":
         return ("ok", "user-upgraded-alpha", 1)
-    if first is None or first == "rc":
+    if safe == 0:
         return ("ok", "user-upgraded", 0)
     return ("ok", "user-upgraded-prerelease", 1)
 

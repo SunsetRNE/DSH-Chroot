@@ -9,6 +9,7 @@
 2. 跑该条的 `探针`，看是否符合 `期望` —— 不符合就说明不是这条；
 3. 若同时命中多条，查下面的[组合签名](#组合签名)，它给的是**一个**结论而不是一堆猜测。
 4. 现场判断用 `dsh-ctl diag`（等价 `sh service.sh diag`）—— 它替你跑下面这些探针、按签名给结论，退出码 0=没发现已知问题 / 1=命中已知问题。
+5. 探针默认在**宿主**上以 root 跑：容器里的 `/proc/mounts` 与 `/data` 和宿主不是一回事（例如 `grep ' /data ' /proc/mounts` 在容器里永远不成立），在容器里跑出来的结果不作数。
 
 ## 退出码 ↔ 错误
 
@@ -33,6 +34,7 @@
 |---|---|---|
 | `E-L1C-DEV-001` | 容器 /dev 不可信（null 是普通文件 / 没有 ptmx） | verified |
 | `E-L1C-MNT-001` | 只读 bind 其实是 rw（toybox 静默失败） | verified |
+| `E-L1C-MNT-002` | 容器里有壳没登记的宿主挂载（android-bind） | verified |
 | `E-L1C-PTY-001` | PTY 不可用（out of pty devices / pts 目录空） | verified |
 
 ### L2 DSH 本体（装包 / 启动 / 鉴权）
@@ -89,6 +91,16 @@
 - **易误判**：看 mount 的退出码会以为成功了
 - **相关**：ADR-009 · ADR-029
 
+### `E-L1C-MNT-002` 容器里有壳没登记的宿主挂载（android-bind）
+
+- **症状**：容器内能看见 /data、/system、/sdcard 等宿主目录；ADR-029 的「最小挂载集」不成立，容器内的 AI 能写宿主入口
+- **探针**：`grep " <rootfs>/ " /proc/mounts | grep -v -e /opt/dsh/node -e /opt/dsh/current -e /root/.dsh -e /proc -e /dev`
+- **期望**：没有输出（在宿主执行，rootfs 前缀按实际替换）
+- **根因**：chroot-distro 的 android-bind 默认 enable：run / login / mount 把 Android 根目录 bind 进 rootfs 且用完不卸载；壳只管自己的 6 条，从不检查别人的
+- **处置**：chroot-distro android-bind disable 后 chroot-distro unmount <distro>；或在宿主 umount 这些挂载点
+- **易误判**：只看 service.sh 的挂载表会以为只有 6 条
+- **相关**：ADR-016 · ADR-019 · ADR-029
+
 ### `E-L1C-PTY-001` PTY 不可用（out of pty devices / pts 目录空）
 
 - **症状**：node-pty spawn 报 OSError('out of pty devices')；python pty 也失败
@@ -121,12 +133,12 @@
 
 ### `E-L2D-PORT-001` dsh 起来了但没在超时内报出端口
 
-- **症状**：start 返回 60；run/dsh.json 不存在；log/dsh.log 里可能有堆栈
+- **症状**：start 返回 60；或 run/dsh.json 还在但进程已经不在了；log/dsh.log 里可能有堆栈
 - **探针**：`tail -20 <DSH_ROOT>/log/dsh.log`
 - **期望**：看到 dsh 自己打印的启动行 `dsh web: http://127.0.0.1:<port>/?token=…`
 - **根因**：profile/依赖问题、端口被占、或 DSH_HOME 不可写；也可能是启动行格式变了
 - **处置**：看 dsh.log；确认 /root/.dsh 可写（0700）与 PATH 里有 node；必要时 RT_READY_TIMEOUT 调大
-- **易误判**：把 60 当成 payload 缺失（那是 30）
+- **易误判**：把 60 当成 payload 缺失（那是 30）；run/dsh.json 还在不代表容器在跑 —— 进程没了就是上次留下的旧记录
 - **相关**：ADR-029
 
 ### `E-L3S-PAY-001` payload 缺失或哈希不符（退出码 30）
@@ -151,12 +163,12 @@
 
 ### `E-L3S-VER-001` 版本闸门拒绝启动（退出码 50）
 
-- **症状**：start 返回 50；日志里有 reason=below-floor / invalid-installed / manifest-missing
+- **症状**：start 返回 50；日志里有 reason=below-floor / invalid-installed / manifest-missing，或「非 rc 预发布 + 安全模式尚未实现」
 - **探针**：`sh <DSH_ROOT>/service.sh status | grep version`
 - **期望**：ok (baked) · installed=… floor=… baked=…
-- **根因**：层版本低于 floor 且没有可回落的 baked；或 .layer 里读不出 version；或 manifest 缺失
-- **处置**：按 reason 处理：投递对应层 / 修 manifest / 重新 bootstrap
-- **易误判**：手改 module.prop 或 manifest 想绕过闸门 —— 真源在 baseline/ 三份文件
+- **根因**：层版本低于 floor 且没有可回落的 baked；或 .layer 里读不出 version；或 manifest 缺失；或装的是非 rc 预发布（alpha / beta…）而安全模式尚未实现、又没显式放行
+- **处置**：按 reason 处理：投递对应层 / 修 manifest / 重新 bootstrap；非 rc 预发布则装回 rc，或确认接受「第三方插件没有禁用」后显式放行（DSH_ALLOW_ALPHA=1 / state/allow-alpha）
+- **易误判**：手改 module.prop 或 manifest 想绕过闸门 —— 真源在 baseline/ 三份文件；放行开关只该是临时排障用，别忘了删
 - **相关**：ADR-025 · ADR-026
 
 ### `E-L4U-HOST-001` 局域网打不开（进程在、端口通 127.0.0.1）

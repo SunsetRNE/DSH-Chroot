@@ -48,6 +48,9 @@ export DSH_RUNTIME=fake
 export DSH_PATH_OVERRIDE=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 D() { DSH_ROOT="$1" sh "$SVC" diag; }
+# 起 / 停一个假实例：端口与运行态这两项证据的前提是「进程在」
+S() { DSH_ROOT="$1" sh "$SVC" start >/dev/null 2>&1; }
+X() { DSH_ROOT="$1" sh "$SVC" stop >/dev/null 2>&1; }
 
 # 造一个"看起来都正常"的现场：两层齐 + manifest 对齐 + rootfs 的 /dev/null 借 symlink
 # 指向真字符设备（CI 里没 root，不能 mknod——但 [ -c ] 会跟随符号链接，够用）
@@ -74,7 +77,15 @@ run_has "命中码里带着自证命令" 1 "自证 :" D "$T/A"
 echo
 echo "== 2) 一切正常：不许报故障（否则 diag 就是狼来了） =="
 mk_good "$T/B"
+S "$T/B"
 run_has "没发现已知故障" 0 "没发现已知故障" D "$T/B"
+X "$T/B"
+
+echo
+echo '== 2b) dsh.json 在但进程没了：那是上次留下的旧记录，必须报，不能全绿 =='
+mk_good "$T/B2"
+run_has "命中 E-L2D-PORT-001" 1 "E-L2D-PORT-001" D "$T/B2"
+run_has "明说进程没了" 1 "进程没了" D "$T/B2"
 
 echo
 echo "== 3) /dev 不可信 + 端口没报出 = 组合签名 SIG-NOT-ROOTFS =="
@@ -82,18 +93,90 @@ mk_good "$T/C"
 rm -f "$T/C/rootfs/dev/null"
 printf 'not a device\n' >"$T/C/rootfs/dev/null"
 printf '{"token":"x"}\n' >"$T/C/run/dsh.json"     # 有 dsh.json 但没有 port
+S "$T/C"        # /dev 只在容器跑着时判（审计 #15）
 run_has "命中 SIG-NOT-ROOTFS" 1 "SIG-NOT-ROOTFS" D "$T/C"
 run_has "结论指向容器而不是 dsh" 1 "不是 dsh 的问题" D "$T/C"
+X "$T/C"
 
 echo
 echo '== 3b) dev/null 整个不在：要说「不存在」，不能和「类型不对」混为一谈 =='
 mk_good "$T/D"
 rm -f "$T/D/rootfs/dev/null"
+S "$T/D"        # /dev 只在容器跑着时判
 run_has "缺文件时明说不存在" 1 "不存在（rootfs 的 /dev 是空的）" D "$T/D"
+X "$T/D"
+
+echo '== 3e) 停机时不判 /dev：它是每次启动重建的，磁盘上的普通文件不算故障 =='
+mk_good "$T/J"
+rm -f "$T/J/rootfs/dev/null"
+printf 'not a device\n' >"$T/J/rootfs/dev/null"
+rm -f "$T/J/run/dsh.json"      # 没有旧记录，端口那项是「未运行」
+_out=$(D "$T/J" 2>&1); _rc=$?
+if [ "$_rc" -eq 0 ] && ! has "$_out" "E-L1C-DEV-001" && has "$_out" "dev/null  : - 容器没起"; then
+    _ok "停机 + /dev/null 是普通文件：不报 E-L1C-DEV-001，全绿"
+else
+    _no "停机时误报 /dev" "rc=$_rc: $_out"
+fi
+
+echo
+echo '== 3c) rootfs 下有壳没登记的挂载（android-bind）：必须报，壳自己挂的那几条不算 =='
+mk_good "$T/H"
+printf '%s\n' \
+    "tmpfs $T/H/rootfs/opt/dsh/node tmpfs ro 0 0" \
+    "tmpfs $T/H/rootfs/opt/dsh/current tmpfs ro 0 0" \
+    "tmpfs $T/H/rootfs/dev tmpfs rw 0 0" \
+    "devpts $T/H/rootfs/dev/pts devpts rw 0 0" \
+    "proc $T/H/rootfs/proc proc rw 0 0" \
+    "/dev/block/dm-0 $T/H/rootfs/data ext4 rw 0 0" \
+    "/dev/block/dm-0 $T/H/rootfs/system ext4 ro 0 0" \
+    "/dev/block/dm-0 $T/H/rootfs/sdcard ext4 rw 0 0" >"$T/H/mounts"
+_out=$(DSH_ROOT="$T/H" DSH_MOUNTS_FILE="$T/H/mounts" sh "$SVC" diag 2>&1); _rc=$?
+# 只看 mounts 那一行证据：命中区会把探针原文打出来，里面本来就有 /opt/dsh/node 这些路径
+_line=$(printf '%s\n' "$_out" | grep '^mounts    :')
+if [ "$_rc" -eq 1 ] && has "$_out" "E-L1C-MNT-002" && has "$_line" "3 条" \
+   && has "$_line" "/rootfs/data" && has "$_line" "/rootfs/system" && has "$_line" "/rootfs/sdcard" \
+   && ! has "$_line" "opt/dsh" && ! has "$_line" "rootfs/dev" && ! has "$_line" "rootfs/proc"; then
+    _ok "命中 E-L1C-MNT-002，数出 3 条（data / system / sdcard），壳自己的 6 条不算"
+else
+    _no "壳没登记的挂载" "rc=$_rc: $_out"
+fi
+# 没有外来挂载时不许报
+printf '%s\n' "tmpfs $T/H/rootfs/dev tmpfs rw 0 0" >"$T/H/mounts"
+_out=$(DSH_ROOT="$T/H" DSH_MOUNTS_FILE="$T/H/mounts" sh "$SVC" diag 2>&1)
+if ! has "$_out" "E-L1C-MNT-002" && has "$_out" "没有壳没登记的挂载"; then
+    _ok "只有壳自己的挂载时不报"
+else
+    _no "误报外来挂载" "$_out"
+fi
+
+echo
+echo '== 3d) 同一挂载点多行（remount,ro,bind 叠在旧 rw 之上）：看最后一行，也就是生效的那层 =='
+mk_good "$T/I"
+S "$T/I"        # 有进程在跑，端口那项才是 ✓（否则 rc 被旧记录那项占掉）
+printf '%s\n' \
+    "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 rw 0 0" \
+    "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 ro 0 0" >"$T/I/mounts"
+_out=$(DSH_ROOT="$T/I" DSH_MOUNTS_FILE="$T/I/mounts" sh "$SVC" diag 2>&1); _rc=$?
+if [ "$_rc" -eq 0 ] && has "$_out" "current 是 ro"; then
+    _ok "rw 在前、ro 在后：生效层是 ro → ✓"
+else
+    _no "叠加挂载（rw→ro）" "rc=$_rc: $_out"
+fi
+printf '%s\n' \
+    "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 ro 0 0" \
+    "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 rw 0 0" >"$T/I/mounts"
+_out=$(DSH_ROOT="$T/I" DSH_MOUNTS_FILE="$T/I/mounts" sh "$SVC" diag 2>&1); _rc=$?
+if [ "$_rc" -eq 1 ] && has "$_out" "E-L1C-MNT-001" && has "$_out" "current 是 rw"; then
+    _ok "ro 在前、rw 在后：生效层是 rw → 命中 E-L1C-MNT-001"
+else
+    _no "叠加挂载（ro→rw）" "rc=$_rc: $_out"
+fi
+X "$T/I"
 
 echo
 echo '== 4) 只命中一条、没有签名：必须说「没登记」，不许硬凑结论 =='
 mk_good "$T/E"
+S "$T/E"        # 先正常起起来（端口那项才是 ✓），再把闸门拧坏
 # 把 floor 抬到 installed 之上 → 版本闸门 deny below-floor → 只命中 E-L3S-VER-001。
 # 特意不用「删层」造单条：删层正好命中 SIG-MISSING，那是**登记过**的签名，
 # 测不出「没登记就别硬凑」这条底线。
@@ -102,30 +185,63 @@ printf '{"baked":"0.2.1-rc.4","floor":"0.9.9","container_rootfs":"%s/rootfs"}\n'
 run_has "单条命中仍 exit 1" 1 "E-L3S-VER-001" D "$T/E"
 run_has "没有签名就说没登记" 1 "还没登记" D "$T/E"
 run_not "不许凭空给签名" 1 "SIG-" D "$T/E"
+X "$T/E"
 
 echo
-echo "== 5) diag 必须只读（跑两遍不能改坏现场） =="
+echo "== 5) diag 必须只读：跑完之后现场一个字节都不能变 =="
+# 5a) 现场齐的：首跑前后比**内容指纹**。只看目录结构测不出「往 service.log 里添一行」。
+#     （旧版这条是「跑两遍比 find」：目录早就建好了、diag 也不写日志，怎么测都过。）
 mk_good "$T/F"
+S "$T/F"
+_fp() { (cd "$1" && find . \( -type f -o -type l \) -exec cksum {} \; 2>/dev/null | sort); }
+_before=$(_fp "$T/F")
 D "$T/F" >/dev/null 2>&1
-_before=$(cd "$T/F" && find . | sort)
-D "$T/F" >/dev/null 2>&1
-_after=$(cd "$T/F" && find . | sort)
+_after=$(_fp "$T/F")
 if [ "$_before" = "$_after" ]; then
-    _ok "两遍 diag 后目录结构不变"
+    _ok "首跑前后内容指纹一致（没追加日志、没改文件）"
 else
-    _no "diag 改动了现场" "before/after 不一致"
+    _no "diag 改动了现场" "$(printf '%s\n---\n%s\n' "$_before" "$_after" | head -n 8)"
+fi
+X "$T/F"
+# 5b) 什么都没装（DSH_ROOT 不存在）：diag 跑完不许把目录树建出来
+D "$T/NOPE" >/dev/null 2>&1
+if [ ! -e "$T/NOPE" ]; then
+    _ok "DSH_ROOT 不存在时，diag 不建任何目录"
+else
+    _no "diag 建出了目录树" "$(cd "$T/NOPE" && find . | sort | tr '\n' ' ')"
 fi
 
 echo
 echo "== 6) 公开入口：dsh-ctl diag 应该透传，且不掺 cgroup 搬家噪声 =="
 run_has "dsh-ctl diag 透传（SIG-MISSING）" 1 "SIG-MISSING" env DSH_ROOT="$T/A" sh "$CTL" diag
 run_not "诊断不该打印 cgroup 搬家" 1 "cgroup" env DSH_ROOT="$T/A" sh "$CTL" diag
+# 入口这层也不许留痕：不建 run/ log/、不写 ctl.log
+env DSH_ROOT="$T/NOPE2" sh "$CTL" diag >/dev/null 2>&1
+if [ ! -e "$T/NOPE2" ]; then
+    _ok "dsh-ctl diag 不建目录、不写审计"
+else
+    _no "dsh-ctl diag 留了痕" "$(cd "$T/NOPE2" && find . | sort | tr '\n' ' ')"
+fi
 
 echo
 echo '== 7) 表缺失：必须明确说「判不了」（rc=2），而不是静默放过 =='
 mkdir -p "$T/G/bin" "$T/G/root"
 cp "$SVC" "$T/G/bin/service.sh"
 run_has "缺 lib/errors.sh -> rc=2" 2 "no-table" env DSH_ROOT="$T/G/root" sh "$T/G/bin/service.sh" diag
+if [ -z "$(ls -A "$T/G/root" 2>/dev/null)" ]; then
+    _ok "缺表报错也不留痕（DSH_ROOT 里一个文件都没有）"
+else
+    _no "缺表报错时建了目录" "$(cd "$T/G/root" && find . | sort | tr '\n' ' ')"
+fi
+
+echo
+echo '== 8) 临时目录不可用时也要能判读（mksh 的 heredoc 会在 TMPDIR 里建临时文件，建不出来整段变空） =='
+_out=$(TMPDIR=/nonexistent-dir-xyz DSH_ROOT="$T/A" sh "$SVC" diag 2>&1); _rc=$?
+if [ "$_rc" -eq 1 ] && has "$_out" "SIG-MISSING" && has "$_out" "E-L3S-PAY-001"; then
+    _ok "TMPDIR 不可用时命中区照样打得出来"
+else
+    _no "TMPDIR 不可用时命中区空了" "rc=$_rc: $_out"
+fi
 
 echo
 echo "== 结论 =="

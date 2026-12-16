@@ -496,6 +496,27 @@
       "baked": "0.2.1-rc.2",
       "expect": "ok baked 0",
       "why": "build 元数据不参与比较"
+    },
+    {
+      "installed": "0.2.1-alpha.5",
+      "floor": "0.2.0-rc.2",
+      "baked": "0.2.1-rc.2",
+      "expect": "ok older-than-baked 1",
+      "why": "低于 baked 的 alpha：通道判据不比大小（ADR-023），同样强制安全模式"
+    },
+    {
+      "installed": "0.2.1-beta.1",
+      "floor": "0.2.0-rc.2",
+      "baked": "0.2.1-beta.1",
+      "expect": "ok baked 1",
+      "why": "baked 自己是非 rc 预发布（违反 ADR-022）：fail-safe，仍要安全模式"
+    },
+    {
+      "installed": "0.2.1-rc.1",
+      "floor": "0.2.0-rc.2",
+      "baked": "0.2.1-rc.2",
+      "expect": "ok older-than-baked 0",
+      "why": "低于 baked 的 rc：不需要安全模式（回归护栏）"
     }
   ]
 }

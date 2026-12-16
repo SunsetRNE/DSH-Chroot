@@ -151,7 +151,7 @@ python3 tools/gen-version.py --check    # 只校验生成物是否与真源同�
 python3 tools/gen-version.py --draft    # 逃生口：真的还有未填项时只看草稿（payload sha256 已是真值，平时不用）
 ```
 
-**七条硬性行为**（已实测；[tools/test-versioning.py](../tools/test-versioning.py) 用 20 条断言守着）：
+**七条硬性行为**（已实测；[tools/test-versioning.py](../tools/test-versioning.py) 用 25 条断言守着）：
 
 1. **占位就报错退出**（exit 2），**绝不替你编造**版本号或名字；
 2. **占位检查是全文的**，不只看字段开头 —— `<账号>` 这种藏在 URL 中间的值、模板里的 `sha256:REPLACE_ME`、`待定` / `TBD` 都算（上一版只看 `startswith("<")`，会漏放 `UPDATE_JSON`）；
@@ -244,10 +244,10 @@ payload 层的 `sha256` 也已在 2026-10-19 填成真值（`node-24.21.0` / `ds
 | POSIX sh | [lib/semver-gate.sh](../lib/semver-gate.sh) | 设备侧（Android 的 sh，**不是 bash**）与容器内 |
 | Node | [lib/semver-gate.mjs](../lib/semver-gate.mjs) | 容器内 / 壳 |
 
-唯一规格：[spec/gate-vectors.json](../spec/gate-vectors.json) —— 41 条 compare + 35 条 check + 19 条 decide，其中含一条 15 个版本的升序链（相邻必须严格递增）。
+唯一规格：[spec/gate-vectors.json](../spec/gate-vectors.json) —— 41 条 compare + 35 条 check + 22 条 decide，其中含一条 15 个版本的升序链（相邻必须严格递增）。
 
 ```bash
-python3 tools/check-gate.py       # 5 个运行体 × 95 条向量逐条比对（python / dash / bash --posix / mksh / node）
+python3 tools/check-gate.py       # 5 个运行体 × 98 条向量逐条比对（python / dash / bash --posix / mksh / node）
 python3 tools/check-gate.py -v    # 打印每条结果
 python3 tools/semver.py           # 只跑 Python 实现
 ```
@@ -264,7 +264,7 @@ python3 tools/semver.py           # 只跑 Python 实现
 在真机上跑，首轮暴露了一个**方言坑**（mksh 里 `${s%%|*}` 返回空串，见 [pitfalls A20](./pitfalls.md)），修掉后设备与本机三端（mksh / dash / bash）
 一律 `RESULT ok 76/76`。`tools/check-gate.py` 现已自动纳入 mksh（装了就跑），CI 也会装 mksh 跑一遍。
 
-> ⚠️ 加了 decide 之后，自检脚本已扩到 **95 条**。本机 dash / mksh 均 **95/95**；**真机 95/95 待重跑**（上次真机证据是 76 条版本）。
+> ⚠️ 加了 decide 之后，自检脚本已扩到 **98 条**。本机 dash / mksh 均 **98/98**；**真机 98/98 待重跑**（上次真机证据是 76 条版本）。
 
 ```bash
 python3 tools/build-device-selftest.py           # 改完 lib 或 spec 后重新生成（CI 会校验没漂移）
@@ -287,8 +287,8 @@ verdict = ok | deny；safe_mode = 0 | 1
 | installed 非法 / 读不出 | deny | `invalid-installed` | 0 |
 | floor / baked 非法，或 `floor > baked` | deny | `invalid-manifest` | 0 |
 | installed < floor | deny | `below-floor` | 0 |
-| floor ≤ installed < baked | ok | `older-than-baked` | 0 |
-| installed == baked | ok | `baked` | 0 |
+| floor ≤ installed < baked | ok | `older-than-baked` | 0（**非 rc 预发布为 1**） |
+| installed == baked | ok | `baked` | 0（**baked 自身是非 rc 预发布时为 1**） |
 | installed > baked，rc / final | ok | `user-upgraded` | 0 |
 | installed > baked，alpha | ok | `user-upgraded-alpha` | **1** |
 | installed > baked，其他预发布 | ok | `user-upgraded-prerelease` | **1** |
@@ -296,7 +296,11 @@ verdict = ok | deny；safe_mode = 0 | 1
 三条说明：
 
 - **`recommended` 不参与 decide** —— 软提示一旦进判定就变成硬拦；它只由 `status` 展示。
-- **alpha 的 `safe_mode` 只算不执行**：今天没有"禁用全部插件"的机制（ADR-023 的落地件），壳只把它打出来。
+- **通道判据只看 installed 自己的预发布首段，不比大小**（ADR-023）：低于 baked 的 alpha / beta 同样 `safe_mode=1`
+  （审计 #12 补的洞：原来只有 installed > baked 才看通道）。
+- **`safe_mode` 算了就得管**：今天没有"禁用全部插件"的机制（ADR-023 的落地件），壳原来只把这一位打出来、
+  等于照常启动。审计 #12 起壳**默认拒绝启动（exit 50）**，显式放行（`DSH_ALLOW_ALPHA=1` 或 `state/allow-alpha`）才起，
+  并在日志与 `status` 里明说没有进安全模式。
 - **exit 50** 是壳的处置结果，不是 decide 的输出（ADR-013 的退出码表由 ADR-026 增补）。
 
 
@@ -326,8 +330,8 @@ verdict = ok | deny；safe_mode = 0 | 1
 
 ```bash
 # 编辑 baseline/bake-ledger.json，在 bakes 末尾追加：
-#   { "seq": 2, "baked": "0.2.1-rc.2", "date": "2026-10-20", "note": "上游 rc 修了 X" }
-python3 tools/gen-version.py            # version 第 4 位自动变成 2（当前补丁位下 → 1.0.2.2）
+#   { "seq": 4, "baked": "0.3.0-rc.3", "date": "2026-12-20", "note": "上游 rc 修了 X" }
+python3 tools/gen-version.py            # version 第 4 位自动变成 4（当前补丁位下 → 1.0.21.3.4）
 ```
 
 **回滚也记一条账**：把一份更旧的 DSH 重新烘进 payload 同样是一次烘焙 —— `seq` 继续 +1，`baked` 写回旧版本。
@@ -361,4 +365,4 @@ python3 tools/gen-version.py            # version 第 4 位自动变成 2（当�
 - 模块更新的**唯一**排序键是整数 `versionCode`（`update.json` 用它，生成器校验的是**相等**）。
 - `version`（四位）只给人看、给 `--check` 做**相等**比对；任何"谁更大"的判断都不许落在它上面。
 - 原因很具体：`1.0.0.10` 在字典序上**小于** `1.0.0.9` —— 第 10 次发版就会翻车。
-- DSH 版本之间的"谁更新"只走 §9 的 semver 闸门（三份实现 + 76 条向量）。
+- DSH 版本之间的"谁更新"只走 §9 的 semver 闸门（三份实现 + 98 条向量）。

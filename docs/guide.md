@@ -1,6 +1,6 @@
 # DSH 容器化替代 DSHA —— 项目指引
 
-> 状态：**设计已定稿，实施已开工**（2026-10-17：模块身份定稿 + 产物生成器收口 + 首次提交；2026-10-18：版本号分层（ADR-025）+ 版本闸门接线（ADR-026）；2026-10-19：**payload 首烘**（Node 24.21.0 + pnpm 11.28.5 + DSH 0.2.0-rc.2）+ **vendor 基准线**（ADR-027）+ 模块 **1.0.2.1**；2026-10-28：**P1 协议闭环**（ADR-028）+ 基线抬到 **0.2.1-rc.4**（台账 `seq=2`，floor 同值）+ 模块 **1.0.2.2**；晚间：**P2 容器启动闭环**（ADR-029）+ 模块 **1.0.3.2**；2026-10-29：**payload 重烘 + 真值同步**、`status`/`diag` 两处「假话」修正（模块 **1.0.4.2**））。
+> 状态：**设计已定稿，实施已开工**（2026-10-17：模块身份定稿 + 产物生成器收口 + 首次提交；2026-10-18：版本号分层（ADR-025）+ 版本闸门接线（ADR-026）；2026-10-19：**payload 首烘**（Node 24.21.0 + pnpm 11.28.5 + DSH 0.2.0-rc.2）+ **vendor 基准线**（ADR-027）+ 模块 **1.0.2.1**；2026-10-28：**P1 协议闭环**（ADR-028）+ 基线抬到 **0.2.1-rc.4**（台账 `seq=2`，floor 同值）+ 模块 **1.0.2.2**；晚间：**P2 容器启动闭环**（ADR-029）+ 模块 **1.0.3.2**；2026-10-29：**payload 重烘 + 真值同步**、`status`/`diag` 两处「假话」修正（模块 **1.0.4.2**）；2026-12-16：**基线抬到 DSH 0.3.0-rc.2 + Node 26.15.0**（台账 `seq=3`、floor 同值；payload 与安装树基准待容器内重烘，模块 **1.0.4.3**））。
 > 阶段二（自定义内核 / Droidspaces）已按你的决定裁掉，仅在 `docs/pitfalls.md` 里留作"进阶与触发条件"。
 > 本文档集是给"未来的你"看的：过一段时间回来，只读本文件就能恢复全部上下文。
 
@@ -17,32 +17,33 @@
 | 设备侧证据（root 形态 / 系统版本 / 固件包） | ✅ 齐了（见 §4、[docs/recovery.md](./recovery.md) §9） |
 | **设备 shell 通道** | ✅ **已连接**（2026-10-16，经 root：`uid=0` + SELinux `u:r:ksu:s0`）；只读核查已跑完 → §5 |
 | **命门：容器内 PTY** | ✅ **完全闭环**（2026-10-18）：proot 实测（§9.1）+ **真 chroot 复验**（§9.1.1，chroot-distro 2.1.0 + ubuntu noble，`/dev/pts/0`） |
-| **壳骨架**（service.sh + dsh-ctl） | ✅ 2026-10-18：六条契约 + 退出码 + 两层 bootstrap（Node 层复用）· 契约测试 43 + 11 条，dash/mksh 双端与 CI 全绿 |
+| **壳骨架**（service.sh + dsh-ctl） | ✅ 2026-10-18：六条契约 + 退出码 + 两层 bootstrap（Node 层复用）· 契约测试 114 + 11 条，dash/mksh 双端与 CI 全绿 |
 | **版本闸门（三实现 + 真机）** | ✅ **真机闭环**（2026-10-17）：mksh R59 · PJD110 / Android 16 · `RESULT ok 76/76`；Python / POSIX sh / Node 三实现同一张表（[versioning §9](./versioning.md)） |
-| **版本号分层（ADR-025）** | ✅ 2026-10-18：第 4 位 = 烘焙台账 `seq`（对着 `baked`，不对着 `floor`）· 三份真源各管一件事 · [tools/test-versioning.py](../tools/test-versioning.py) 20 条断言（含拒绝类） |
-| **版本闸门接线（ADR-026）** | ✅ 2026-10-18：`decide` 纯函数（19 条向量 · 5 实现 95/95）· `service.sh start` 前判定 · 低于 floor **回落 baked** · 新退出码 **50** · 壳契约 43 条（dash/mksh） |
-| **模块打包（引导器包）** | ✅ 2026-10-18：`tools/build-module.py` · 确定性 + 安装模拟 **22/22**（[docs/module.md](./module.md)）· 首装失败已定位并修（A23：包根 `install.sh` 被判 legacy）。2026-10-19：13 条目，内置 `bin/chroot-distro`（GPLv3）+ 随包许可证。2026-10-28：**14 条目**（+`lib/errors.sh`）/ 自测 **24/24** |
+| **版本号分层（ADR-025）** | ✅ 2026-10-18：第 4 位 = 烘焙台账 `seq`（对着 `baked`，不对着 `floor`）· 三份真源各管一件事 · [tools/test-versioning.py](../tools/test-versioning.py) 25 条断言（含拒绝类） |
+| **版本闸门接线（ADR-026）** | ✅ 2026-10-18：`decide` 纯函数（22 条向量 · 5 实现 98/98）· `service.sh start` 前判定 · 低于 floor **回落 baked** · 新退出码 **50** · 壳契约 114 条（dash/mksh） |
+| **模块打包（引导器包）** | ✅ 2026-10-18：`tools/build-module.py` · 确定性 + 安装模拟 **23/23**（[docs/module.md](./module.md)）· 首装失败已定位并修（A23：包根 `install.sh` 被判 legacy）。2026-10-19：13 条目，内置 `bin/chroot-distro`（GPLv3）+ 随包许可证。2026-10-28：**14 条目**（+`lib/errors.sh`）/ 自测 **24/24** |
 | **vendor 基准线（ADR-027）** | ✅ 2026-10-19：chroot-distro 脚本原样 + GPLv3；DSH tarball + 616 包 shrinkwrap + **68,198 项** `tree.sha256`（两次独立安装树哈希相同；2026-10-28 随 rc.4 整份重做）；`tools/vendor-check.py` 进 CI；仓库 MIT / 组件 GPLv3 双声明 |
 | **payload（两层）** | ✅ 2026-10-19 首烘 / **2026-10-28 换 dsh 层**：`node-24.21.0.tar.gz` 60.4 MiB · `dsh-0.2.1-rc.4.tar.gz` 154.0 MiB（68,202 条目 / 63,045 文件 / sha256 `7c31ca6a…`）；两次独立安装树哈希相同；**真实归档离线自举 89 s → status ok (baked)**（[payload.md](./payload.md) §4） |
-| **P1 载体（sdk profile）** | ✅ **协议闭环**（2026-10-28，[ADR-028](./decisions.md)）：`dsh --profile sdk` 走 **stdio JSON-RPC** · `initialize`→`serverInfo` 全往返 **1221 ms** · 设备探针 `verify-sdk-protocol.sh` + CI 契约 `test-sdk-protocol.sh` **20 条**（dash/mksh） |
+| **P1 载体（sdk profile）** | ✅ **协议闭环**（2026-10-28，[ADR-028](./decisions.md)）：`dsh --profile sdk` 走 **stdio JSON-RPC** · `initialize`→`serverInfo` 全往返 **1221 ms** · 设备探针 `verify-sdk-protocol.sh` + CI 契约 `test-sdk-protocol.sh` **22 条**（dash；mksh 再 3 条） |
 | **P2 载体（web profile，真容器启动）** | ✅ **闭环**（2026-10-28，[ADR-029](./decisions.md)）：真 chroot + 两层 `bind(ro)` → `dsh web --port 0` → 启动行取端口/token → `run/dsh.json`(0600)；真机 `http=200` / 37,971 B / `<title>DeepSeek Harness</title>`，无 token → 401；停后挂载清零。设备探针 `verify-runtime.sh` **18 条** · 契约测试 **47 条**（dash）· 新退出码 **60** |
-| 阻塞项 | **无** |
+| **基线抬升（seq=3）** | ⏳ 2026-12-16：DSH **0.3.0-rc.2**（npm `next`，2026-12-14 发布）+ Node **26.15.0**（0.3.0-rc.2 的 `engines` 要求 `^24.22.3 \|\| >=26.13.1`，旧 node 层 24.21.0 不满足）；floor 跟 baked；vendor tarball 已换，payload / 安装树基准 / 真机复验待做 |
+| 阻塞项 | payload 两层重烘 + 安装树基准重做 + 真机复验（抬基线后） |
 
 **下一步该做的**（按顺序）：
 
 0. ~~版本真源 / 生成器 / 占位收口~~ ✅ **已完成（2026-10-17）**：payload 的层 `sha256` 也已是真值（2026-10-19），
    现在生成走 `python3 tools/gen-version.py`（**不带 `--draft`**）；`--draft` 只在真的还有占位时当逃生口。
-1. ~~版本闸门：一张向量表 + 三份实现~~ ✅ **已完成（2026-10-17）**：[spec/gate-vectors.json](../spec/gate-vectors.json)（现 95 条向量）·
+1. ~~版本闸门：一张向量表 + 三份实现~~ ✅ **已完成（2026-10-17）**：[spec/gate-vectors.json](../spec/gate-vectors.json)（现 98 条向量）·
    Python / POSIX sh / Node 三实现逐条一致，`python3 tools/check-gate.py` 全绿；变异测试证明这道检查**会红**。
    真机自检脚本 [tools/verify-gate-device.sh](../tools/verify-gate-device.sh) 保留（真机 76/95 待按新版重跑）。
-2. ~~壳骨架（service.sh + dsh-ctl）~~ ✅ **已完成（2026-10-18）**：六条契约 + 两层 bootstrap + 版本闸门接线；契约 43 + 11 条（dash/mksh）。
-3. ~~模块打包（引导器 < 1 MB）~~ ✅ **已完成（2026-10-18）**：13 条目 · 安装模拟 22/22 · 当前 **1.0.2.2 / versionCode 4**（内置 chroot-distro，GPLv3 随包）。
+2. ~~壳骨架（service.sh + dsh-ctl）~~ ✅ **已完成（2026-10-18）**：六条契约 + 两层 bootstrap + 版本闸门接线；契约 114 + 11 条（dash/mksh）。
+3. ~~模块打包（引导器 < 1 MB）~~ ✅ **已完成（2026-10-18）**：13 条目 · 安装模拟 23/23 · 当前 **1.0.21.3 / versionCode 24**（内置 chroot-distro，GPLv3 随包）。
 4. ~~payload 首烘~~ ✅ **已完成（2026-10-19）**：Node **24.21.0** + pnpm **11.28.5** + DSH **0.2.0-rc.2**；
    两层 ≈177 MiB（解压 ≈741 MiB）；真实归档离线自举 **89 s**（26k 文件），`status` 报 `ok (baked)`。
 5. ~~P1 载体：`dsh --profile sdk` 的 stdio JSON-RPC~~ ✅ **已完成（2026-10-28，ADR-028）**：`initialize`→`serverInfo`
    全往返 **1221 ms**（Ubuntu 24.04.3 chroot / Node 24.22.1 / dsh 0.2.1-rc.4）；设备探针
    [tools/verify-sdk-protocol.sh](../tools/verify-sdk-protocol.sh)（退出码 0/1/2）+ CI 契约
-   [tools/test-sdk-protocol.sh](../tools/test-sdk-protocol.sh)（**20 条**，dash/mksh 各一遍，假 dsh 驱动，不联网不装真包）。
+   [tools/test-sdk-protocol.sh](../tools/test-sdk-protocol.sh)（**22 条**，dash/mksh 各一遍，假 dsh 驱动，不联网不装真包）。
    ✅ 2026-10-28 **已进台账**：`seq=2` / `baked=0.2.1-rc.4`（floor 同值），Node 对齐 **24.21.0** 后复测 1252 ms 通过（[baseline §6](./baseline.md)）。
 6. ~~`runtime_start` 的 real 分支（= P2，`web` 载体）~~ ✅ **已完成（2026-10-28，ADR-029）**：`base/node` 与 `base/dsh-<ver>`
    以 `bind(ro)` 进 `/opt/dsh/{node,current}` → chroot 起 `dsh web --port 0` → 从 **stdout 启动行**取端口/token →
@@ -50,11 +51,11 @@
    三个坑写进 ADR-029：容器 `/dev` 是空的（`/dev/null` 竟是普通文件）、toybox 的只读 bind **静默失败**、`curl` 必须带超时。
 6.5 ~~报错表可判读：`dsh-ctl diag` 消费 `spec/errors.json`~~ ✅ **已完成（2026-10-28，ADR-030 实现补充）**：
    6 项只读证据 → 命中码 → 组合签名；`lib/errors.sh` 由 `gen-errors.py` **同源**烘出（设备上只有 mksh，JSON 吃不下）；
-   只读契约下连 cgroup 搬家都不做。契约测试 [tools/test-diag.sh](../tools/test-diag.sh)（**13 条**，dash / mksh 各一遍）已进门禁。
+   只读契约下 cgroup 搬家、目录创建、审计写入都不做（审计 #11）。契约测试 [tools/test-diag.sh](../tools/test-diag.sh)（**25 条**，dash / mksh 各一遍）已进门禁。
 7. ~~真机复验~~ ✅ **已完成（2026-10-29）**：刷模块 → 投递 payload（两层四个文件）→ `bootstrap --offline` →
    实测：`status` 全 ok → `DSH_RUNTIME=real start` 起在 pid 16647 / port 45017 → 带 token `http=200`、37,971 B、
    `<title>DeepSeek Harness</title>`；无 token 401；`dsh-ctl diag` 六项证据全 ✓（rc=0）；
-   只想验运行时而不动真数据，跑 `sh tools/verify-runtime.sh <rootfs> <node层> <dsh层>`（18 条断言）。
+   只想验运行时而不动真数据，跑 `sh tools/verify-runtime.sh <rootfs> <node层> <dsh层>`（17 条断言）。
 
 **一句话记住三条硬约束**：① 只做 `local` + `lan`，公网不碰；② 与 DSHA **并存但绝不共用 `DSH_HOME`**；③ 固件只抽**内核侧四件套**，永不整包刷、永不恢复 `data`。
 
@@ -87,21 +88,21 @@ DSH 换版本、容器运行时换实现、甚至内核被 OTA 覆盖回退 —�
 | 10 | [docs/versioning.md](./versioning.md) | **版本号与 module.prop 规范**（四位 version / versionCode / managedFeatures 真实语义 / 单一真源 / 命名分工） |
 | 11 | [docs/payload.md](./payload.md) | **payload 规范**：两层 / 四个文件 / 字段 / 确定性构建 / 五道校验链 |
 | 12 | [docs/module.md](./module.md) | **模块包规范**：包内布局 / 安装与开机路径 / 卸载策略 / 构建与自测 |
-| 13 | [docs/errors.md](./errors.md) | **报错与定位**：11 条错误码（分层命名）+ 4 个组合签名；真源 `spec/errors.json`，文档由脚本生成；`dsh-ctl diag` 可按签名直接判读 |
+| 13 | [docs/errors.md](./errors.md) | **报错与定位**：12 条错误码（分层命名）+ 4 个组合签名；真源 `spec/errors.json`，文档由脚本生成；`dsh-ctl diag` 可按签名直接判读 |
 | 13 | [baseline/manifest.example.json](../baseline/manifest.example.json) · [baseline/module.prop.example](../baseline/module.prop.example) | 闸门 manifest 模板、module.prop 生成结果、模块包钩子模板 |
 
 ---
 
-## 3. 决策地图（**是 26 条独立决策，不是排列组合**）
+## 3. 决策地图（**是 30 条独立决策，不是排列组合**）
 
 ```
-整个方案 = 26 条互不相关的决策，每条单独选（⑧a 是 ⑧ 的附属）
+整个方案 = 30 条互不相关的决策，每条单独选（⑧a 是 ⑧ 的附属）
 
 L0 内核     ① 阶段一不碰内核（原厂 6.1.141 + LKM）........ ✅ ADR-001
 L1 运行时   ② 容器用 chroot-distro 模块 ................. ✅ ADR-001
             ③ 发行版 Ubuntu 24.04 (glibc) .............. ✅ ADR-002
 L2 DSH      ④ 版本策略 floor-only ..................... ✅ ADR-003
-            ㉒ 内置基线只追 RC 通道，alpha 不碰 ......... ✅ ADR-022（候选集=rc；floor 只会是 RC；用户自装 alpha 仍允许，只显示偏离）
+            ㉒ 内置基线只追 RC 通道，alpha 不碰 ......... ✅ ADR-022（候选集=rc；floor 只会是 RC；用户自装 alpha 仍可，显式放行才起）
             ㉓ 用户手动抬升：0 插件更新 · RC 优先 · alpha 强制安全模式 ✅ ADR-023（换 dsh 本体=连带换整棵全局树；提醒三时刻；AI 适配有无插件通道）
             ⑱ 拒绝降级（模块版本单调；降级只能卸载后重装） ✅ ADR-018（install.sh 拒绝；无强制开关；配套 ADR-010/017）
             ⑤ 与 DSHA 并存（严格分离 DSH_HOME）......... ✅ ADR-004
@@ -115,7 +116,7 @@ L3 壳       ⑥ 壳不做 Hook；能力做成可插拔插件 ........... ✅ AD
             ⑲ 公开入口 dsh-ctl + 进程归属（cgroup 搬家在最外层） ✅ ADR-019（三层结构；四条验收判据；入口须避开 bind 子树）
             ⑩ 版本号与 module.prop 规范 .............. ✅ ADR-010（四位 version；单一真源）
             ㉕ 第 4 位 = 烘焙台账序号，对着 baked ...... ✅ ADR-025（台账只追加；floor 不进版本号；version 永不参与比较）
-            ㉖ 启动前跑版本闸门：decide + 壳处置 ...... ✅ ADR-026（低于 floor 回落 baked；alpha 只标记安全模式；exit 50）
+            ㉖ 启动前跑版本闸门：decide + 壳处置 ...... ✅ ADR-026（低于 floor 回落 baked；非 rc 预发布默认 exit 50；exit 50）
 L4 信任     ⑪ 内置 Node/pnpm；AI 写插件的约束落在 DSH 之外  ✅ ADR-011（四层约束 + 试衣间/人闸门；approval 是"声明式"的）
             ⑫ 保留上游在线面 + 壳自己做带外面（DSH 死了也能关插件） ✅ ADR-012（在线面=ui-plugin-manager；带外=改 patch / dsh plugin / 重建；共用一份真相；L3=换指针+恢复四份文件）
             ⑬ 重建入口 = service.sh（四入口同一份代码）+ dsh-ctl 多动词 ✅ ADR-013（纯 POSIX sh；⛔ 禁 zstd；显式 chown/chcon）

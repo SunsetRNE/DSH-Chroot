@@ -123,6 +123,7 @@
   → 也就是说 **`/sdcard` 的暴露面会自己回来**，不是"不加就没有"。
 - **处置方向（待实现）**：bootstrap 里显式 `chroot-distro android-bind disable`，改由壳按 [ADR-016](./decisions.md) 的挂载表**逐条显式 bind**；
   在此之前，这条暴露面按"存在"记账，不按"已消除"记账。
+- **2026-12-16**：壳已能**核查并报出**这些挂载（`dsh-ctl status` 的 `mounts` 行、`dsh-ctl diag` 的 `E-L1C-MNT-002`），但**不替用户卸载** —— 记账方式不变。
 - **缺口**：ADR-016 只写了"**共享目录默认只给沙箱**"，那是**约定，没有约束力** —— 缺一条硬约束 + 申请通道。
 - **根因**（上游事实）：`fs-sandbox` **只管写，读完全不管**（原文："preserving the local filesystem's read behavior"）→ **可见性只能靠挂载**。
 

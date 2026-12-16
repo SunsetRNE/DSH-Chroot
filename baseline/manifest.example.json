@@ -1,6 +1,8 @@
 {
-  "_note": "版本闸门 manifest 模板。由模块携带；容器内的用户不能改（改了也会被启动校验发现并回落基线）。",
+  "_note": "版本闸门 manifest 模板。由模块携带，壳优先读 $DSH_ROOT/manifest.json、其次脚本同级目录。**壳不校验它有没有被改过**——能改到它的人已经是 root（容器里的 DSH 也以 root 跑，宿主 /data 又可能被整棵 bind 进容器，见 E-L1C-MNT-002）。要防篡改得另加签名或哈希校验，本版没有。",
   "_notes_stripped_note": "下划线开头的键是本模板的注释（含 <port> 这类散文），tools/gen-version.py 生成时会递归剥掉，不进产物。",
+  "_unwired": ["runtime.extra_args", "runtime.trusted_hosts", "runtime.host", "access.*", "files.*", "guards.check_on_start", "guards.check_interval_sec", "guards.on_violation"],
+  "_unwired_note": "上面这些键**壳不读**，改了不生效（审计 #17：曾经整段都是死配置，却没有任何说明）。壳实际读的是：baked / floor / node_floor / paths.container_rootfs / layers.* / guards.verify_layer_hashes / runtime.dsh_cmd / runtime.web_profile / runtime.port。module.* 与 distro.* 是描述性元数据，壳也不读。",
 
   "schema": 1,
   "state_version": 1,
@@ -8,8 +10,8 @@
   "module": {
     "id": "Zodiac-Quill-Saga",
     "author": "SunsetRNE",
-    "version": "1.0.2.2",
-    "versionCode": 4,
+    "version": "1.0.22.3",
+    "versionCode": 25,
     "_version_layout": "<大版本>.<功能变更新增>.<补丁>.<烘焙台账 seq>，见 docs/versioning.md §2",
     "_single_source_of_truth_note": "本文件的 module/version/baked/baked_seq/floor/node_floor 由 tools/gen-version.py 从 tools/version.env + baseline/dsh.env + baseline/bake-ledger.json 生成，不要手改",
     "_single_source_of_truth": "三个真源各管一件事：version.env（模块版本前三位）· baseline/dsh.env（floor / recommended / node_floor）· baseline/bake-ledger.json（第 4 位 / baked）；module.prop / manifest.json / APK 全部生成，禁止手改（ADR-025）",
@@ -17,15 +19,15 @@
     "_managed_features_note": "阶段一不接管任何内核特性 → 留空；有真实实现才声明，且必须与模块 config 的 manage.*=true 成对（versioning §4.3）"
   },
 
-  "baked": "0.2.1-rc.4",
-  "baked_seq": 2,
+  "baked": "0.3.0-rc.2",
+  "baked_seq": 3,
   "_baked_note": "baked 与 baked_seq 都来自 baseline/bake-ledger.json 的最后一条，不是手写的（ADR-025）：baked 是权威 semver，baked_seq 只用于展示「第几次烘焙」。",
-  "floor": "0.2.1-rc.4",
+  "floor": "0.3.0-rc.2",
   "_floor_note": "floor 是允许的最低版本，与 baked 是两件事：floor 不高于 baked 即可，两者不必相等。抬 floor 不改 version 第 4 位（ADR-025）。",
   "_recommended_note": "留空 = 不向用户推荐任何升级；只在 baseline/dsh.env 的 DSH_RECOMMENDED 非空时才出现，且必须 > baked",
 
-  "node_floor": "24.0.0",
-  "pnpm_floor": "11.0.0",
+  "node_floor": "26.13.1",
+  "_node_floor_note": "Node 层的硬下限：起容器前由 service.sh 的版本闸门核对（Node 层版本低于它就 exit 50）。0.3.0-rc.2 的 engines 要求 Node ^24.22.3 || >=26.13.1。",
 
   "distro": {
     "name": "ubuntu",
@@ -46,10 +48,10 @@
   },
 
   "layers": {
-    "base/node": "sha256:dd9a6ca60e50402a828aca220c3493d7f383877f085c63fd561f3217a37ccf01",
-    "base/dsh-0.2.1-rc.4": "sha256:1265ce1d50a09afb0bd53ec1f5cb40316fffa4bd6788f1061c817b5abf089291"
+    "base/node": "REPLACE_ME",
+    "base/dsh-0.3.0-rc.2": "REPLACE_ME"
   },
-  "_layers_note": "两层（2026-10-18 裁决）：base/node <- node-<ver>.tar.gz，base/dsh-<baked> <- dsh-<baked>.tar.gz；值是两 tarball 的 sha256（见 docs/payload.md）。2026-10-29 重烘：同一 baked、同一输入，压缩器不同 → 值按新产物更新（模块 1.0.4.2）。active 只指向 dsh 层；重打 payload 必须同步更新这两行（release 模式会拒绝 REPLACE_ME）。",
+  "_layers_note": "两层（2026-10-18 裁决）：base/node <- node-<ver>.tar.gz，base/dsh-<baked> <- dsh-<baked>.tar.gz；值是两 tarball 的 sha256（见 docs/payload.md）。2026-12-16 抬基线到 0.3.0-rc.2 + Node 26.15.0：两层都要重烘，烘好前先留 REPLACE_ME —— 发布模式的 gen-version.py 会拒绝（exit 2），只有 --draft 放行，这是有意的。active 只指向 dsh 层；重打 payload 必须同步更新这两行。",
 
   "runtime": {
     "dsh_cmd": "dsh",
@@ -59,7 +61,7 @@
     "extra_args": ["--no-open"],
     "trusted_hosts": ["127.0.0.1", "localhost"],
     "_port_note": "port=0 让 OS 分配；实际端口从启动行 stdout（dsh web: http://127.0.0.1:<port>/?token=…）解析，再由壳原子写入 run/dsh.json（2026-10-16 实测确认 stdout 是唯一即时真源，DSH 自己不落端口文件）",
-    "_trusted_host_note": "平板通过 LAN 访问时，必须把 <手机IP> 加入 trusted_hosts，否则 /api 被信任栅栏拒"
+    "_trusted_host_note": "平板通过 LAN 访问时，必须把 <手机IP> 加入 trusted_hosts，否则 /api 被信任栅栏拒（trusted_hosts 与 host 本版都不接线，见 _unwired）"
   },
 
   "access": {

@@ -42,10 +42,16 @@ RUN_DIR="$DSH_ROOT/run"
 LOG_DIR="$DSH_ROOT/log"
 AUDIT="$LOG_DIR/ctl.log"
 export DSH_ROOT
-mkdir -p "$RUN_DIR" "$LOG_DIR" 2>/dev/null || true
-TMPDIR="$RUN_DIR/tmp"; mkdir -p "$TMPDIR" 2>/dev/null || true
-HOME="$RUN_DIR"
-export TMPDIR HOME
+# diag 的契约是**只读**（ADR-030）：不建目录、不写审计、不搬 cgroup ——
+# 被诊断的系统上不留任何痕迹（审计 #11）。其余动词照旧：审计要在 exec 之前落盘。
+READONLY=0
+case ${1:-} in diag) READONLY=1 ;; esac
+if [ "$READONLY" -eq 0 ]; then
+    mkdir -p "$RUN_DIR" "$LOG_DIR" 2>/dev/null || true
+    TMPDIR="$RUN_DIR/tmp"; mkdir -p "$TMPDIR" 2>/dev/null || true
+    HOME="$RUN_DIR"
+    export TMPDIR HOME
+fi
 
 # ---------- 定位 service.sh ----------
 SELF_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
@@ -125,13 +131,13 @@ case $_verb in
         ;;
 esac
 
-# ---------- 审计（exec 之前，保证失败也有记录） ----------
-audit "$_verb ${2-}"
+# ---------- 审计（exec 之前，保证失败也有记录；diag 只读，不记） ----------
+[ "$READONLY" -eq 1 ] || audit "$_verb ${2-}"
 
 # ---------- cgroup 搬家只对手动路径有意义；boot 路径跳过 ----------
 # diag 也必须跳过：它的契约是**只读**（ADR-030）——搬家会改写本进程的 cgroup 归属，
 # 那是「改状态」。诊断命令不该在被诊断的系统上留下痕迹。
-if [ "$_verb" != "boot" ] && [ "$_verb" != "diag" ]; then
+if [ "$_verb" != "boot" ] && [ "$READONLY" -eq 0 ]; then
     cgroup_move
 fi
 

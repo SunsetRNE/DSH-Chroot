@@ -113,6 +113,9 @@
 - **代价**：切换 active 指针时若进程仍在运行，需要按顺序处理（先停服务再换指针），overlayfs 的"无缝"优势我们没有 —— 但可接受（我们的 DSH 本来就是可重启的服务）。
 - **新增约束**：**不要给容器 bind 模块目录**（`/data/adb/modules/...`），否则会穿过 KernelSU 的挂载视图。容器只 bind `/data/local/dsh/` 与显式白名单。
 - **重审触发**：出现"必须在不重启服务的前提下切换版本层"的真实需求。
+- **补记（审计 #21）**：换层成功后壳会清理 `base/` —— `promote_layer` 留下的 `<层>.old`、
+  失败自举留下的 `.staging-*`、以及不再被引用的 `dsh-<旧版本>`。保留三样：active、manifest 的 baked、
+  **换层前那一层**（回退目标仍然可用）。此前这三类目录只增不减，几轮升级就能把手机存储吃满。
 
 ## ADR-010 采用统一的版本号与 module.prop 规范  ← **本次决定**
 
@@ -1324,7 +1327,7 @@ ADR-010 的其余条款（四位结构 / `versionCode` 独立计数 / 单一真�
 
 ### 决定 G：验证不是靠记性
 
-新增 [tools/test-versioning.py](../tools/test-versioning.py)：20 条断言覆盖"派生 / 跳号 / 从 0 开始 / 非法 semver / floor 高于 baked / recommended 不高于 baked / 残留旧字段 / 回滚告警 / 重复告警 / 台账缺失 / 漂移检测"。
+新增 [tools/test-versioning.py](../tools/test-versioning.py)：25 条断言覆盖"派生 / 跳号 / 从 0 开始 / 非法 semver / floor 高于 baked / recommended 不高于 baked / 残留旧字段 / 回滚告警 / 重复告警 / 台账缺失 / 漂移检测"。
 其中**拒绝类**断言全部是"故意写坏 → 必须 exit 2"，防止这道检查变成永远绿的装饰。
 
 - **代价**：① 多一个只追加的文件；② 每次换基线要记得记账（忘了会被生成器拦住，不是静默漂移）；③ 回滚时第 4 位仍会 +1，"第 4 位更大 = DSH 更新"只在**正常前进**时成立。
@@ -1366,17 +1369,33 @@ decide(installed, floor, baked) -> verdict · reason · safe_mode
 
 30 与 50 必须分开：前者重试有意义，后者重试只会死循环。
 
-### 决定 D：`safe_mode` 只算不执行
+### 决定 D：`safe_mode` 算了就得管；管不了就拒绝
 
 alpha / 非 rc 预发布 → `safe_mode=1`，但今天**没有"禁用全部插件"的实现**（ADR-023 的落地件）。
-壳只把这一位打出来（日志 + `status`），**不假装执行**。等 ADR-023 的插件禁用机制做出来，再消费这一位。
+原决定是「壳只把这一位打出来（日志 + `status`），不假装执行」——审计 #12 实测这等于**照常启动**：
+alpha 层带着全部第三方插件裸跑，正是 ADR-023 要禁止的情形。做不到「强制」就不能假装做到了。
+
+**修订（审计 #12）**：
+
+- `safe_mode=1` 时壳**默认拒绝启动（exit 50）**，日志里写明原因与放行方式；
+- 显式放行才起：`DSH_ALLOW_ALPHA=1`（手动一次性）或 `$DSH_ROOT/state/allow-alpha`（开机钩子不传变量，靠文件），
+  启动日志与 `status` 都明说「已显式放行；安全模式仍未实现，第三方插件没有禁用」；
+- 库这一层同时补了一个洞：通道判据原来只在 `installed > baked` 时才看，
+  `floor < installed < baked` 的 alpha（例：`0.2.1-alpha.5` 配 baked `0.2.1-rc.2`）会拿到 `safe_mode=0`。
+  按 ADR-023「只认预发布通道，不比大小」，三份实现统一改成**任何非 rc 预发布都 `safe_mode=1`**（向量 19 → 22）。
+- `status` 仍只读、仍返回 0，但会如实报 `deny (alpha-needs-safe-mode)` 或「已显式放行」。
+- **Node 层也过闸门**（审计 #17）：`manifest.node_floor` 原来没人读，而 `docs/baseline.md` 写着
+  「烘焙值的 Node 版本仍要由你的 manifest 兜住」。现在起容器前核对 Node 层版本，低于 `node_floor`
+  （或读不出、或 `node_floor` 本身不合法）就 exit 50；`status` 报 `deny (node-below-floor)`。
+
+等 ADR-023 的插件禁用机制做出来，再把「拒绝」换成真正的安全模式。
 
 ### 决定 E：`status` 只读，不改退出码
 
 `status` 也调 decide，但**只用于展示**（`version : ok (baked) · installed=… floor=… baked=… safemode=…`）；
 即使判定是 deny，`status` 仍返回 0 —— 它是报告，不是闸门。缺 manifest / 缺库时，`status` 必须能把原因说出来，而不是自己失败。
 
-- **代价**：① 启动路径多读两个文件（manifest + `.layer`），每次 start 一次，可忽略；② 多一个退出码，所有消费方要知道；③ 多 19 条向量与壳上 11 条契约断言要维护。
+- **代价**：① 启动路径多读两个文件（manifest + `.layer`），每次 start 一次，可忽略；② 多一个退出码，所有消费方要知道；③ 多 22 条向量与壳上 11 条契约断言要维护。
 - **重审触发**：① ADR-023 的插件禁用机制落地 → 接上 `safe_mode` 的执行；② 出现"低于 floor 也要强行启动"的真实需求（例如排障模式）→ 加显式 `--force`，不要放宽默认；③ manifest 读取成为启动瓶颈（不现实）→ 缓存进 `run/`。
 
 ### 修订记录
@@ -1410,6 +1429,9 @@ alpha / 非 rc 预发布 → `safe_mode=1`，但今天**没有"禁用全部插�
   - 垫片侧 `ProcessHost` 直接 `spawn dsh --profile sdk`，NDJSON 行协议：`initialize` → 拿 `serverInfo` → `shutdown`；
   - **不绑端口、不发 HTTP、不落 token 文件**，因此天然绕开“端口发现 + 凭据分发”这两件最容易出错、也最容易被审计卡住的事；
   - 真机证据（2026-10-28，Ubuntu 24.04.3 chroot / Node 24.22.1 / dsh 0.2.1-rc.4）：`initialize` + `shutdown` 全往返 **1221 ms**，`serverInfo = deepseek-harness-sdk-runtime 0.0.1`，进程干净退出。
+    > **2026-12-16 补记（审计 #9）**：当时的探针收到 `shutdown` 的应答就判 OK、30 ms 后 SIGKILL 子进程，
+    > 打印的 `exit=` 其实是 `null` —— 上面的「进程干净退出」**当时并未被验证**。现已改为等进程自己退出、
+    > 退出码 0 才算通过，成功路径不再杀子进程；「shutdown 后不退出」「非零退出」两种故障态进了 CI。
 - **决定 B：`web` 仍是 P2，不删**
   - 两者不是替代关系：`web` 承载“**人**用浏览器看”，`sdk` 承载“**垫片**拿能力”；
   - guide 第 5 条（`runtime_start` real 分支）保留为 P2，`start` 报 `30` 的语义不变；
@@ -1419,7 +1441,7 @@ alpha / 非 rc 预发布 → `safe_mode=1`，但今天**没有"禁用全部插�
   - 探针默认 `provider: deepseek-official` / `model: deepseek-flash`，可用 `DSH_SDK_PROVIDER` / `DSH_SDK_MODEL` 覆盖，不写死在 Kotlin 里。
 - **决定 D：契约进 CI，但 CI 不装真包**
   - 设备侧：`tools/verify-sdk-protocol.sh`（退出码 **0=通过 / 1=握手失败 / 2=环境缺失**）；
-  - CI 侧：`tools/test-sdk-protocol.sh`——用一个**假 dsh**（node 脚本）把六种故障态演一遍，**17 条断言**，dash 与 mksh 各跑一遍；
+  - CI 侧：`tools/test-sdk-protocol.sh`——用一个**假 dsh**（node 脚本）把八种故障态演一遍，**22 条断言**（装了 mksh 再多 3 条），dash 与 mksh 各跑一遍；
   - 因此 CI **不需要网络、不需要 root、不需要 616 个包**；真包只在真机跑设备侧探针。
 - **代价**：① 两条载体 = 两份就绪判据要维护；② `serverInfo` 只证明“DSH 起来了”，**不证明“模型能答”**，别把它当 E2E；③ 设备侧探针自己需要 node，容器里没 node 只能报 `2`。
 - **重审触发**：① `sdk` profile 被改名/移除（先跑设备侧探针，一眼可见）→ P1 换载体；② 出现只有 `web` 才有的能力（例如文件通道）→ 把该能力单独桥出来，而不是回退整条路；③ `sdk` 要求握手后的额外调用才给能力 → `ProcessHost` 长出请求路由，而不是改协议。
@@ -1467,7 +1489,7 @@ DSHA 的虚拟屏用手握手的**令牌**：
 
 - 搬运路径：`dsh stdout → 数据 fifo →（匹配到 http://127.0.0.1: 的那一行）→ 结果 fifo → 壳变量 → run/dsh.json`。
   token 不进任何日志、不进临时文件；`run/dsh.json`（**0600**）是唯一落地处（ADR-021/022）。
-- 读到的行必须在 `60 s` 内出现（`RT_READY_TIMEOUT`，可调）；超时即 `60` 并把 `log/dsh.log` 指给用户。
+- 读到的行必须在 `45 s` 内出现（`RT_READY_TIMEOUT`，可调）；超时即 `60` 并把 `log/dsh.log` 指给用户。
 - 为什么不用"扫 netstat"：端口是 OS 分配的，扫表既慢又会撞上别人的端口；启动行是**上游自己的真源**。
 
 ### 决定 C：挂载表先给**最小集**，其余按功能落地
@@ -1477,11 +1499,24 @@ DSHA 的虚拟屏用手握手的**令牌**：
 ADR-016 里的 `shared` / `inbox` / `log` / `agents` / `/mnt/public` **暂不挂**——它们各自是**一条暴露面 + 一种失败模式**，
 在文件通道、容器内安装、公开导出这些功能真正落地前挂上去，只是给攻击面和排障增加维度。挂载表扩容与本表同步修订。
 
+> **2026-12-16 更正（审计 #5）**：「只挂 6 条」是**壳自己挂的**条数，不是容器里实际的挂载面。chroot-distro 的
+> `android-bind` 默认 enable，`run` / `login` / `mount` 会把 `/data`、`/system`、`/sdcard` 等整个 Android 根
+> bind 进 rootfs 且用完不卸载，壳既不检查也不关。后果：ADR-019 决定 D（入口避开 bind 子树）与 ADR-009（不 bind
+> 模块目录）在真机上落空，ro bind 的「完整性保护」也能从 `/data/local/dsh/base/...` 绕过。
+> 壳现在会**核查并报出来**（`status` 的 `mounts` 行、`diag` 的 `E-L1C-MNT-002`），但**不替用户卸载** ——
+> 暴露面按「存在」记账（threat-model §6.2），处置仍是 `chroot-distro android-bind disable`。
+
 ### 决定 D：只读**必须验**，验不过要喊出来
 
 `mount` 的返回值不可信（见上表）。所以 `rt_make_ro` 挂完读 `/proc/mounts` 的 flags：
 toybox 两种写法 → busybox → 仍不行则写 `run/layers-rw`，`status` 显式打印
 `layers : rw（只读挂载失败：版本层完整性保护缺失）`。**不静默降级**，也不因此拒绝启动（先在日志里留证，后续版本再收严）。
+
+> **2026-12-16（审计 #6）**：`rt_is_ro` 原来只读 `/proc/mounts` 里同一挂载点的**第一行**。`remount,ro,bind`
+> 常在旧的 rw bind 之上再叠一层 ro，旧行在前、新行在后 —— 取第一行会读到已经不再生效的 rw。
+> 现改为取**最后一行**（生效的那层），`verify-runtime.sh` 同步。**待真机复核**：跑一次
+> `grep ' /opt/dsh/current ' /proc/mounts` 看是不是两行（rw 在前、ro 在后）；若是，上表「toybox 静默失败」
+> 的结论需要重新验证 —— 它可能只是读错了行。
 
 ### 决定 E：退出码 `60` = 运行时未就绪
 
@@ -1501,6 +1536,11 @@ toybox 两种写法 → busybox → 仍不行则写 `run/layers-rw`，`status` �
 - `dsh` 改掉启动行格式（或改成语义化 JSON）→ 决定 B 的解析要跟着改（`60` 是兜底，不会静默起错）；
 - 需要"停容器但保留内部进程"→ 现模型（进程组 + 卸载）不支持，要换运行时抽象。
 
+**补记（审计 #17）**：`manifest.runtime` 原来整段是死配置。现在 `dsh_cmd` / `web_profile` / `port`
+三个标量真读（值不合法退回默认 `dsh` / `web` / `0`），启动命令行与容器内 `dsh --version` 都跟着走；
+`extra_args` / `trusted_hosts`（JSON 数组）与 `host`（本版固定 `127.0.0.1`，局域网要另开决定）不接线，
+连同 `access.*` / `files.*` / `guards` 的另外三项一起列在模板的 `_unwired` 里；`pnpm_floor` 删掉。
+
 ### 相关
 
 ADR-009（ro 版本层）· ADR-016（挂载布局，本文修订其"版本层挂 `/`"的旧表述——那是单层时代的写法）·
@@ -1514,7 +1554,7 @@ ADR-021/022（凭据分层、token 不进日志）· ADR-028（P1/P2 共用窄�
 
 ### 决定 A：没有 `probe` 的条目不许进表
 
-每条错误必须是六字段：`code` / `layer` / `title` / `symptom` / `probe` / `expect` / `root_cause` / `fix`
+每条错误必须是八字段：`code` / `layer` / `title` / `symptom` / `probe` / `expect` / `root_cause` / `fix`
 （可选 `traps` / `refs` / `status`）。其中 `probe` 是**一条能在现场跑的命令**，`expect` 是它的期望输出。
 判定标准很简单：如果一条错误说不出"跑什么命令能证明它"，那它不是知识，是猜测。
 
@@ -1548,13 +1588,13 @@ ADR-021/022（凭据分层、token 不进日志）· ADR-028（P1/P2 共用窄�
 ### 决定 E：`status` 必须诚实
 
 `verified` = 有真机或 CI 证据；`reported` = 仅来自文档/他人经验，本项目未实测。
-当前 11 条里 9 条 `verified`、2 条 `reported`（`E-L0K-MNT-001` nosuid、`E-L4U-HOST-001` 局域网）。
+当前 12 条里 10 条 `verified`、2 条 `reported`（`E-L0K-MNT-001` nosuid、`E-L4U-HOST-001` 局域网）。
 宁可标注"没验过"，也不要让一条猜测冒充已验证。
 
 ### 实现补充：`dsh-ctl diag` 真的消费了这张表（2026-10-28）
 
 决定 C 原本停在纸面（「人能看懂的组合」）。设备上只有 mksh、没有 python / jq，JSON 根本吃不下，
-所以表不能只产 Markdown：`tools/gen-errors.py` 多产一个 `lib/errors.sh`，把 11 条错误与 4 个签名
+所以表不能只产 Markdown：`tools/gen-errors.py` 多产一个 `lib/errors.sh`，把 12 条错误与 4 个签名
 烘成 shell 逐行可读的形式，`service.sh` 用 `read` 判读。**两个产物共用同一份真源**，`--check` 同时逐字节比对。
 
 判读流程：采集 **6 项只读证据**（payload / `dev/null` / devpts / 层 ro / 版本闸门 / 端口）→ 各自映射到一个 `code`
@@ -1566,7 +1606,23 @@ ADR-021/022（凭据分层、token 不进日志）· ADR-028（P1/P2 共用窄�
 2. **不许硬凑**：一条签名都不命中时，宁可说「没登记」，也不挑一条最像的交差。
 3. **缺表就说判不了**（`rc=2`），不静默放过——把损坏的表当成「没有故障」是最坏的失败方式。
 
-退出码：`0` 没发现已知问题 / `1` 命中 / `2` 无法判读。契约测试 `tools/test-diag.sh`（13 条，dash + mksh 双端）
+> **补记（审计 #11）**：原来「只读」只做到跳过 cgroup 搬家。在什么都没装的机器上跑一次 `diag`：
+> `service.sh` 开头的 `mkdir -p` 会把 `state/ base/ inbox/ run/ log/` 全建出来，`dsh-ctl` 会建 `run/ log/`
+> 并往 `log/ctl.log` 写一条审计，`diag` 缺表时还会往 `service.log` 追加一行。现在只读动词
+> （`status` / `diag` / `logs` / `help`）与未知动词一个目录都不建；`dsh-ctl diag` 不建目录、不写审计；
+> `diag` 报错只打印不落盘。`test-diag.sh` 的「只读」一条也从「跑两遍比 `find`」（目录早已建好，怎么测都过）
+> 改成「首跑前后比内容指纹」+「DSH_ROOT 不存在时跑完不许建出目录」。
+>
+> 改完在设备 mksh 上一跑，抓到一个更隐蔽的坑：mksh 的 heredoc 要在 `TMPDIR` 里**建临时文件**，建不出来
+> 就整段静默变空 —— `lib/errors.sh` 原来用 `cat <<'EOT'` 吐表，全新系统上 `run/tmp` 不存在，
+> `diag` 的命中区空着、结论却照常打印。现在表改成每行一个双引号字符串（生成器转义，不依赖临时文件），
+> 只读动词也只在 `run/tmp` 现成时才导出 `TMPDIR`。契约测试新增「TMPDIR 不可用时命中区照样打得出来」。
+>
+> **补记（审计 #15）**：证据 2 / 3（`/dev`、devpts）现在只在**容器跑着**时采集。`/dev` 是 `rt_mounts_up`
+> 每次启动用 tmpfs + mknod 重建的，停机时磁盘上看到的是 tarball 自带的普通文件 —— 把它报成
+> E-L1C-DEV-001（并凑出 SIG-NOT-ROOTFS）是误报。停机时这两项显示 `- 容器没起`，不算命中。
+
+退出码：`0` 没发现已知问题 / `1` 命中 / `2` 无法判读。契约测试 `tools/test-diag.sh`（25 条，dash + mksh 双端）
 覆盖空目录、全绿、组合签名、单条无签名、只读、入口透传、缺表七种现场，已接进门禁。
 
 > 表格式有个不得不提的细节：`probe` **必须排在最后一列**。它本身含 `|`（shell 管道），
@@ -1574,10 +1630,10 @@ ADR-021/022（凭据分层、token 不进日志）· ADR-028（P1/P2 共用窄�
 
 ### 代价（明码标价）
 
-1. **骨架不全**：只有 11 条 + 4 个签名，覆盖不到所有故障；未收录的仍需现场诊断。
+1. **骨架不全**：只有 12 条 + 4 个签名，覆盖不到所有故障；未收录的仍需现场诊断。
 2. **只有事后诊断，没有运行时埋点**：`dsh-ctl diag` 已能消费这份表（见上），但 `run/errors.jsonl` 还没做，
    所以答不了「当时到底发生了什么」——只能答「现在是什么状态」。
-3. 条目增长会让 `docs/errors.md` 变长（现在 182 行），到 40 条以上要考虑按层拆分文件。
+3. 条目增长会让 `docs/errors.md` 变长（现在 195 行），到 40 条以上要考虑按层拆分文件。
 
 ### 重审触发
 

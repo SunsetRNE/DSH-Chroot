@@ -2,16 +2,17 @@
 
 > 把 **DeepSeek Harness (DSH)** 装进 Android 的 root 模块 —— **真 chroot，不是 proot**。
 
-**状态：真机上跑通了（2026-10-29）** —— 模块包与 payload 都可用，`dsh web` 在 chroot 里起来并返回 200。
+**状态：0.2.1-rc.4 已在真机跑通（2026-10-29）** —— 模块包与 payload 都可用，`dsh web` 在 chroot 里起来并返回 200。
+**基线已抬到 DSH 0.3.0-rc.2 + Node 26.15.0（2026-12-16）**：payload 两层待重烘、真机待复验，下表的实测数字仍是 0.2.1-rc.4 的。
 **但还没有 Release**：安装要走「自己打包 + 自己投 payload」的路径（见 [安装](#安装)）。
 
 | 已验证 | 值 |
 |---|---|
 | 容器 | Ubuntu **24.04.3 LTS (noble)**，干净体积 105 MB |
-| 运行时 | Node **24.21.0** + pnpm **11.28.5**（payload 两层：60.43 MiB / 153.7 MiB） |
-| DSH | **0.2.1-rc.4**（烘焙台账 `seq=2`）；`start` 起在 `pid 22056` / `port 40537`（快照，每次启动端口不同） |
-| 端到端 | 无 token **401**；带 token **200 / 37,971 B / `<title>DeepSeek Harness</title>`** |
-| 自诊断 | `dsh-ctl diag` 六项证据全 ✓（`rc=0`） |
+| 运行时 | Node **26.15.0** + pnpm **11.28.5**（基线已抬，payload 两层待重烘；上一版 24.21.0 为 60.43 MiB / 153.7 MiB） |
+| DSH | **0.3.0-rc.2**（烘焙台账 `seq=3`，待重烘与复验）；上一版 0.2.1-rc.4（`seq=2`）`start` 起在 `pid 22056` / `port 40537`（快照，每次启动端口不同） |
+| 端到端 | 0.2.1-rc.4 实测：无 token **401**；带 token **200 / 37,971 B / `<title>DeepSeek Harness</title>`**；0.3.0-rc.2 待复验 |
+| 自诊断 | `dsh-ctl diag` 六项证据全 ✓（`rc=0`）—— 0.2.1-rc.4 的结果；0.3.0-rc.2 待复验 |
 
 > 这些数字来自一加 12 / Android 16 的实测，不是设计目标。换机型没有验证过。
 
@@ -56,13 +57,14 @@
 
 1. 拿到模块包 `DSH-Chroot-<version>.zip` —— 自己打：`python3 tools/build-module.py`
 2. 在 Root 管理器里刷入 → 重启
-3. **投递 payload**：把 `node-24.21.0.tar.gz`、`node.json`、`dsh-0.2.1-rc.4.tar.gz`、`dsh.json`
-   这四个文件放进 `/data/local/dsh/inbox/`，然后跑 `dsh-ctl bootstrap --offline`
+3. **投递 payload**：把 `node-26.15.0.tar.gz`、`node.json`、`dsh-0.3.0-rc.2.tar.gz`、`dsh.json`
+   这四个文件放进 `/data/local/dsh/inbox/`，然后跑 `dsh-ctl bootstrap --offline`（基线已抬，这四个文件要按新基线重烘）
 4. `DSH_RUNTIME=real dsh-ctl start` —— 端口与 token 写在 `run/dsh.json`（0600，token 不进日志）
 
 payload 不进 Release（压缩后 214 MiB）。来源只有两个：自己烘（[docs/payload.md](docs/payload.md)）
-或从别处拷这四个文件。**哈希要与 `manifest.json` 的 `layers` 对得上**——目前运行时还没强制校验
-（`guards.verify_layer_hashes` 未接线），但真值与实物不符就是隐患，别把它当"反正能用"。
+或从别处拷这四个文件。**四个文件必须成套**：运行时按 [payload.md §5](docs/payload.md) 的校验链强制核对 ——
+旁挂清单的 sha256、归档内 meta 与清单一致、`manifest.json` 的 `layers`（`guards.verify_layer_hashes`；
+开发包里还是 `REPLACE_ME` 时跳过这一比对并明说），任何一项不符都 exit 30。
 
 卡住了先跑一条命令，别猜是哪一层：
 
@@ -79,7 +81,7 @@ dsh-ctl diag        # 0=没发现已知问题 / 1=命中（给错误码 + 自证
 |---|---|
 | `id` | `Zodiac-Quill-Saga` |
 | `name` | `DSH Chroot` |
-| `version` | `1.0.4.2`（第 4 位 = 烘焙台账序号，`2` = 第 2 次烘焙 = DSH `0.2.1-rc.4`；见 [versioning §2](docs/versioning.md)） |
+| `version` | `1.0.4.3`（第 4 位 = 烘焙台账序号，`3` = 第 3 次烘焙 = DSH `0.3.0-rc.2`；见 [versioning §2](docs/versioning.md)） |
 
 为什么 id 与仓库名不一样 → [docs/versioning.md §8](docs/versioning.md)（"越少人看见的字段，越可以讲风格"）。
 
@@ -108,11 +110,11 @@ python3 tools/gen-version.py            # 从三个真源生成 build/（发布�
 python3 tools/build-module.py           # 打模块 zip（< 1 MB、确定性；见 docs/module.md）
 python3 tools/gen-errors.py --check     # 报错文档与真源一致（docs/errors.md 由 spec/errors.json 生成）
 
-dash tools/test-service.sh              # 壳的 49 条契约（退出码 / 挂载 / diag / 状态不许说谎）
-dash tools/test-diag.sh                 # 报错判读 14 条（证据 → 命中码 → 组合签名）
+dash tools/test-service.sh              # 壳的 114 条契约（退出码 / 挂载 / diag / 状态不许说谎）
+dash tools/test-diag.sh                 # 报错判读 25 条（证据 → 命中码 → 组合签名）
 dash tools/test-dsh-ctl.sh              # 公开入口 11 条（参数校验 / 审计 / 透传）
 dash tools/test-sdk-protocol.sh         # sdk profile 的 stdio JSON-RPC 握手（假 dsh 驱动，不联网）
-python3 tools/build-module.py --selftest # 打包 24 条（布局 / 权限 / 安装模拟 / 确定性）
+python3 tools/build-module.py --selftest # 打包 23 条（布局 / 权限 / 安装模拟 / 确定性）
 ```
 
 需要说明的一点：版本比较是本项目**唯一写错会静默出错**的地方 —— `"0.2.1-rc.1" < "0.2.0-rc.2"` 在字典序上成立，

@@ -10,6 +10,7 @@
     python3 tools/gen-version.py --draft       # 草稿模式：允许未填项（会大声列出），生成到 build/
     python3 tools/gen-version.py               # 发布模式：任何占位都报错退出
     python3 tools/gen-version.py --check       # 只校验生成物与真源是否同步（漂移 → exit 1）
+    python3 tools/gen-version.py --check-examples   # 只校验 baseline/ 下的样例与真源是否同步（漂移 → exit 1）
     python3 tools/gen-version.py --env X --dsh-env Y --ledger Z --out D --template T --update-json U
 
 设计原则:
@@ -134,17 +135,21 @@ def parse_args(argv):
             "ledger": os.path.join(ROOT, "baseline", "bake-ledger.json"),
             "template": os.path.join(ROOT, "baseline", "manifest.example.json"),
             "update-json": os.path.join(ROOT, "update.json"),
+            "prop-example": os.path.join(ROOT, "baseline", "module.prop.example"),
             "out": os.path.join(ROOT, "build"),
             "check": False,
+            "check-examples": False,
             "draft": False}
     i = 0
     while i < len(argv):
         a = argv[i]
         if a == "--check":
             opts["check"] = True
+        elif a == "--check-examples":
+            opts["check-examples"] = True
         elif a == "--draft":
             opts["draft"] = True
-        elif a in ("--env", "--dsh-env", "--ledger", "--template", "--update-json", "--out") and i + 1 < len(argv):
+        elif a in ("--env", "--dsh-env", "--ledger", "--template", "--update-json", "--prop-example", "--out") and i + 1 < len(argv):
             opts[a[2:]] = argv[i + 1]
             i += 1
         else:
@@ -305,6 +310,51 @@ def scan_outputs(targets, draft):
     return warnings
 
 
+def check_examples(env, dsh, version, seq, baked, template_path, prop_path, module_prop):
+    """baseline/ 下的两份样例必须跟真源同步。
+
+    module.prop.example 自称「与生成产物逐字一致」，实际漂过三个版本没人发现（审计 #13）：
+    CI 里「先重新生成再 --check」比的是 build/ 里刚写下的文件，查不出任何漂移。
+    """
+    problems = []
+    marker = "# 由 tools/gen-version.py 从 version.env"
+    try:
+        with open(prop_path, encoding="utf-8") as fh:
+            ex = fh.read()
+    except OSError:
+        problems.append("读不到 " + os.path.relpath(prop_path, ROOT))
+        ex = ""
+    if ex and marker not in ex:
+        problems.append("module.prop.example 里找不到生成物段（应以「%s」开头）" % marker)
+    elif ex and marker + ex.split(marker, 1)[1] != module_prop:
+        problems.append("baseline/module.prop.example 与生成物不一致（version / versionCode / 描述该同步了）")
+
+    with open(template_path, encoding="utf-8") as fh:
+        tpl = json.load(fh)
+    mod = tpl.get("module", {})
+    want = [
+        ("module.id", mod.get("id"), env["MODULE_ID"]),
+        ("module.author", mod.get("author"), env["AUTHOR"]),
+        ("module.version", mod.get("version"), version),
+        ("module.versionCode", mod.get("versionCode"), int(env["VERSION_CODE"])),
+        ("baked", tpl.get("baked"), baked),
+        ("baked_seq", tpl.get("baked_seq"), seq),
+        ("floor", tpl.get("floor"), dsh["DSH_FLOOR"]),
+        ("node_floor", tpl.get("node_floor"), dsh["NODE_FLOOR"]),
+    ]
+    for name, got, exp in want:
+        if got != exp:
+            problems.append("manifest 模板的 %s = %r，与真源 %r 不一致" % (name, got, exp))
+    if ("recommended" in tpl) != bool(dsh.get("DSH_RECOMMENDED")):
+        problems.append("manifest 模板的 recommended 与 baseline/dsh.env 不一致")
+    layers = tpl.get("layers", {})
+    want_layers = {"base/node", "base/dsh-" + baked}
+    if set(layers) != want_layers:
+        problems.append("manifest 模板的 layers 键 %s 与 baked %s 不对应（应为 %s）"
+                        % (sorted(layers), baked, sorted(want_layers)))
+    return problems
+
+
 def main():
     opts = parse_args(sys.argv[1:])
 
@@ -317,6 +367,16 @@ def main():
 
     version, module_prop, apk = compose(env, seq, baked)
     manifest = compose_manifest(env, dsh, version, seq, baked, opts["template"])
+
+    if opts["check-examples"]:
+        problems = check_examples(env, dsh, version, seq, baked, opts["template"],
+                                  opts["prop-example"], module_prop)
+        if problems:
+            for p in problems:
+                print("漂移: " + p, file=sys.stderr)
+            return 1
+        print("一致: baseline/ 下的样例与真源同步 (version=" + version + ", bake seq=" + str(seq) + ")")
+        return 0
 
     targets = (
         (os.path.join(opts["out"], "module.prop"), module_prop),

@@ -3,13 +3,15 @@
 #
 # 它做的事就是 service.sh start 在开机时会做的事，只是把 DSH_ROOT 指到临时目录，
 # 免得污染真正的 /data/local/dsh：
+#   真实的 node / dsh 层只 bind 进来**读**，脚本一个字节都不往里写（.layer 也要现成的）；
+#   收尾会核对两份 .layer 的指纹，被改写就判失败。
 #   建两层 bind → 起容器（dsh web --port 0）→ 从 stdout 启动行拿端口 → 带 token 访问 → stop → 查清理
 #
 # 用法:
 #   sh tools/verify-runtime.sh <容器rootfs> <node层目录> <dsh层目录>
 # 例:
 #   sh tools/verify-runtime.sh /data/local/chroot-distro/ubuntu \
-#       /data/local/dsh/base/node /data/local/dsh/base/dsh-0.2.1-rc.4
+#       /data/local/dsh/base/node /data/local/dsh/base/dsh-0.3.0-rc.2
 #
 # 退出码: 0=全通过  1=有断言失败  2=参数/环境不对
 #
@@ -39,8 +41,26 @@ FAIL=0
 ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 no() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '       %s\n' "$2"; }
 
-VER=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$DSH_DIR/.layer" 2>/dev/null | head -n1)
-[ -n "$VER" ] || { echo "$DSH_DIR/.layer 里读不到 version（先 bootstrap 或手写一份）" >&2; exit 2; }
+layer_version() { # $1=层目录 -> .layer 里的 version（只读；以前是脚本代写，会改到真实层）
+    sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/.layer" 2>/dev/null | head -n1
+}
+fingerprint() { # $1=文件 -> 内容指纹（sha256，没有就用 cksum）
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" 2>/dev/null | cut -d' ' -f1
+    else
+        cksum "$1" 2>/dev/null | cut -d' ' -f1
+    fi
+}
+
+# 两层的 .layer 都得现成：start 只读它，脚本不代写——
+# 代写会落到 bind 进来的真实层上：node 那份写死 24.21.0（与真层不符），
+# 两份都会把 sha256 字段抹掉，#7 的哈希对账从此失准。
+NODE_VER=$(layer_version "$NODE_DIR")
+VER=$(layer_version "$DSH_DIR")
+[ -n "$NODE_VER" ] || { echo "$NODE_DIR/.layer 里读不到 version——先 bootstrap；本脚本不代写 .layer（那会改到真实层）" >&2; exit 2; }
+[ -n "$VER" ] || { echo "$DSH_DIR/.layer 里读不到 version——先 bootstrap；本脚本不代写 .layer（那会改到真实层）" >&2; exit 2; }
+NODE_FP=$(fingerprint "$NODE_DIR/.layer")
+DSH_FP=$(fingerprint "$DSH_DIR/.layer")
 
 T=/data/local/tmp/dsh-rt-probe.$$
 mkdir -p "$T/base/node" "$T/base/dsh-$VER" "$T/data" "$T/inbox" "$T/run" "$T/log" 2>/dev/null || {
@@ -58,14 +78,12 @@ cleanup() {
 }
 trap 'cleanup' EXIT INT TERM
 
-printf '{"layer":"node","version":"24.21.0"}\n' >"$T/base/node/.layer" 2>/dev/null
-printf '{"layer":"dsh","version":"%s"}\n' "$VER" >"$T/base/dsh-$VER/.layer" 2>/dev/null
 printf '{"schema":1,"baked":"%s","baked_seq":2,"floor":"%s","paths":{"container_rootfs":"%s"}}\n' \
     "$VER" "$VER" "$ROOTFS" >"$T/manifest.json"
 printf '%s\n' "$VER" >"$T/active"
 
 echo "== 环境 =="
-printf '  rootfs=%s\n  node=%s\n  dsh=%s (%s)\n' "$ROOTFS" "$NODE_DIR" "$DSH_DIR" "$VER"
+printf '  rootfs=%s\n  node=%s (%s)\n  dsh=%s (%s)\n' "$ROOTFS" "$NODE_DIR" "$NODE_VER" "$DSH_DIR" "$VER"
 
 echo
 echo "== 1) start（real 分支） =="
@@ -88,7 +106,8 @@ kill -0 "${PID:-0}" 2>/dev/null && ok "进程在跑（pid $PID）" || no "进程
 echo
 echo "== 3) 版本层必须真只读（ADR-009） =="
 for m in "$ROOTFS/opt/dsh/node" "$ROOTFS/opt/dsh/current"; do
-    _flags=$(grep " $m " /proc/mounts 2>/dev/null | head -n1 | cut -d' ' -f4)
+    # 最后一行才是生效的那层（remount,ro,bind 常叠在旧 rw 之上），与 service.sh 的 rt_is_ro 一致
+    _flags=$(grep " $m " /proc/mounts 2>/dev/null | tail -n1 | cut -d' ' -f4)
     case ",$_flags," in
         *,ro,*) ok "ro: $m" ;;
         *) no "不是 ro: $m" "flags=$_flags" ;;
@@ -127,6 +146,11 @@ kill -0 "${PID:-0}" 2>/dev/null && no "进程没死" || ok "进程已退出"
 _n=$(mount 2>/dev/null | grep -c " $ROOTFS/")
 if [ "$_n" -eq 0 ]; then ok "容器挂载已清空"; else no "仍有 $_n 个挂载"; fi
 [ -f "$J" ] && no "dsh.json 没删" || ok "dsh.json 已删"
+
+echo
+echo "== 7) 真实层没被改写（本脚本只读） =="
+[ "$(fingerprint "$NODE_DIR/.layer")" = "$NODE_FP" ] && ok "node 层 .layer 未变" || no "node 层 .layer 被改写了"
+[ "$(fingerprint "$DSH_DIR/.layer")" = "$DSH_FP" ] && ok "dsh 层 .layer 未变" || no "dsh 层 .layer 被改写了"
 
 echo
 printf '结果: %d 通过 / %d 失败\n' "$PASS" "$FAIL"

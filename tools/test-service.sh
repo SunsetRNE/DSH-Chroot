@@ -3,7 +3,7 @@
 #
 # 覆盖：六条契约（非交互 / 环境钉死 / 幂等 / 先停后换 / 默认离线 / 状态+退出码）
 #       + 两层布局（node 层复用、dsh 层切换、指针原子性）
-#       + 版本闸门（ADR-026：回落 baked / 50 / invalid-installed / alpha 标记 / 缺 manifest）
+#       + 版本闸门（ADR-026：回落 baked / 50 / invalid-installed / 非 rc 预发布默认拒 / 缺 manifest）
 #       + 退出码 0/10/20/30/40/50
 #
 # 用法: sh tools/test-service.sh
@@ -45,16 +45,21 @@ export DSH_PATH_OVERRIDE=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
 SVC_RUN() { sh "$SVC" "$@"; }
 
 # 造一个最小层：目录树 -> tar.gz -> 旁挂 json（含 sha256）
-make_layer() { # $1=kind(node|dsh) $2=version $3=outdir
+make_layer() { # $1=kind(node|dsh) $2=version $3=outdir —— 按 payload 规范：归档内 <kind>.meta.json + 旁挂清单
     _k=$1; _v=$2; _o=$3
     _tmp=$(mktemp -d)
     mkdir -p "$_tmp/bin"
     printf '#!/bin/sh\necho stub-%s\n' "$_k" >"$_tmp/bin/stub"
     chmod +x "$_tmp/bin/stub"
+    if [ "$_k" = "node" ]; then
+        printf '{"schema":1,"layer":"node","created_at":1704067200,"version":"%s","pnpm":"11.28.5"}\n' "$_v" >"$_tmp/node.meta.json"
+    else
+        printf '{"schema":1,"layer":"dsh","created_at":1704067200,"baked":"%s","distro":{"name":"ubuntu","release":"noble","version":"24.04","libc":"glibc"}}\n' "$_v" >"$_tmp/dsh.meta.json"
+    fi
     (cd "$_tmp" && tar -czf "$_o/$_k-$_v.tar.gz" .)
     _sum=$(sha256sum "$_o/$_k-$_v.tar.gz" | cut -d' ' -f1)
     if [ "$_k" = "node" ]; then
-        printf '{"schema":1,"layer":"node","version":"%s","sha256":"%s"}\n' "$_v" "$_sum" >"$_o/node.json"
+        printf '{"schema":1,"layer":"node","version":"%s","pnpm":"11.28.5","sha256":"%s"}\n' "$_v" "$_sum" >"$_o/node.json"
     else
         printf '{"schema":1,"layer":"dsh","baked":"%s","sha256":"%s"}\n' "$_v" "$_sum" >"$_o/dsh.json"
     fi
@@ -74,6 +79,23 @@ run_has "status 报 node: missing" 0 "node      : missing" SVC_RUN status
 run_has "无层时 start -> 30" 30 "未就绪" SVC_RUN start
 run "install 无参数 -> 30" 30 SVC_RUN install
 run "未知动词 -> 2" 2 SVC_RUN 不存在
+# 只读动词与未知动词：一个目录都不建（diag 的只读契约，审计 #11）
+_ro="$T/RO"
+for _v in status diag logs help 不存在; do
+    DSH_ROOT="$_ro" sh "$SVC" "$_v" >/dev/null 2>&1
+done
+if [ ! -e "$_ro" ]; then
+    _ok "status / diag / logs / help / 未知动词都不建目录"
+else
+    _no "只读动词建出了目录" "$(cd "$_ro" && find . | sort | tr '\n' ' ')"
+fi
+# 生产默认：不传 DSH_RUNTIME 时必须是 real（开机钩子就不传）
+_out=$( ( unset DSH_RUNTIME; sh "$SVC" status ) 2>&1 )
+if printf '%s' "$_out" | grep -q 'runtime   : real'; then
+    _ok "不传 DSH_RUNTIME 时默认 real"
+else
+    _no "默认运行时应为 real" "$_out"
+fi
 # 回归：测试缝变量在真机上不存在，set -u 下也必须能跑（曾把 ${DSH_PATH_OVERRIDE:-} 写成字面量 @@{...}）
 _out=$( ( unset DSH_PATH_OVERRIDE; "$SH_BIN" "$SVC" help ) 2>&1 ); _rc=$?
 if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q 'DSH_SERVICE_HELP'; then
@@ -102,6 +124,129 @@ fi
 run_has "bootstrap 第二次 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
 
 echo
+echo "== 2.1) install：只看文件名；先拷后轮换，拷失败 inbox 不动（审计 #18） =="
+mkdir -p "$PKG/node-stuff"
+cp "$PKG/dsh-0.2.0-rc.2.tar.gz" "$PKG/node-stuff/dsh-0.2.0-rc.2.tar.gz"
+printf '{}\n' >"$PKG/whatever.json"
+run "随便一个 json -> 30" 30 SVC_RUN install "$PKG/whatever.json"
+run_has "路径里带 node- 的 dsh 层 -> 按文件名认作 dsh" 0 "dsh-0.2.0-rc.2.tar.gz -> inbox" SVC_RUN install "$PKG/node-stuff/dsh-0.2.0-rc.2.tar.gz"
+if [ -f "$T/inbox/node-24.19.0.tar.gz" ]; then
+    _ok "装 dsh 层没有误删 inbox 里的 node 层"
+else
+    _no "node 层被误删" "$(ls -A "$T/inbox" | tr '\n' ' ')"
+fi
+_out=$(DSH_FAULT=copy sh "$SVC" install "$PKG/node-24.19.0.tar.gz" 2>&1); _rc=$?
+if [ "$_rc" -eq 30 ] && [ -f "$T/inbox/node-24.19.0.tar.gz" ] && [ -z "$(ls "$T/inbox"/.incoming-* 2>/dev/null)" ]; then
+    _ok "拷贝失败 -> 30，inbox 里的旧 tarball 原封不动"
+else
+    _no "拷贝失败后 inbox 被清空" "rc=$_rc；inbox: $(ls -A "$T/inbox" | tr '\n' ' ')"
+fi
+
+echo
+echo "== 2.2) 校验链：旁挂清单、归档内 meta、manifest.layers 缺一不可 =="
+chain_setup() {
+    CHAIN_T=$(mktemp -d /tmp/dsh-chain.XXXXXX)
+    CHAIN_P=$(mktemp -d /tmp/dsh-chainpkg.XXXXXX)
+    make_layer node 24.19.0 "$CHAIN_P"
+    make_layer dsh 0.2.0-rc.2 "$CHAIN_P"
+    printf '{"schema":1,"baked":"0.2.0-rc.2","floor":"0.2.0-rc.2"}\n' >"$CHAIN_T/manifest.json"
+    for f in node-24.19.0.tar.gz node.json dsh-0.2.0-rc.2.tar.gz dsh.json; do
+        DSH_ROOT="$CHAIN_T" sh "$SVC" install "$CHAIN_P/$f" >/dev/null 2>&1
+    done
+}
+chain_run() { _co=$(DSH_ROOT="$CHAIN_T" sh "$SVC" bootstrap --offline 2>&1); _crc=$?; }
+chain_expect() { # $1=描述 $2=期望rc $3=期望串
+    if [ "$_crc" -eq "$2" ] && printf '%s' "$_co" | grep -q -- "$3"; then
+        _ok "$1 (rc=$_crc)"
+    else
+        _no "$1" "期望 rc=$2 且含 '$3'；实得 rc=$_crc；$_co"
+    fi
+    rm -rf "$CHAIN_T" "$CHAIN_P" 2>/dev/null || true
+}
+chain_layers_manifest() { # $1=dsh 层在清单里的哈希（测试里可故意写错）
+    _ns=$(sha256sum "$CHAIN_P/node-24.19.0.tar.gz" | cut -d' ' -f1)
+    printf '{"schema":1,"baked":"0.2.0-rc.2","floor":"0.2.0-rc.2","layers":{"base/node":"sha256:%s","base/dsh-0.2.0-rc.2":"sha256:%s"}}\n' \
+        "$_ns" "$1" >"$CHAIN_T/manifest.json"
+}
+
+chain_setup; chain_run; chain_expect "四个文件齐全 -> 0" 0 "bootstrap 完成"
+chain_setup; rm -f "$CHAIN_T/inbox/node.json"; chain_run; chain_expect "缺 node.json -> 30" 30 "缺旁挂清单"
+chain_setup; rm -f "$CHAIN_T/inbox/dsh.json"; chain_run; chain_expect "缺 dsh.json -> 30" 30 "缺旁挂清单"
+chain_setup
+sed -i 's/"sha256":"[0-9a-f]*"/"sha256":"0000000000000000000000000000000000000000000000000000000000000000"/' "$CHAIN_T/inbox/dsh.json"
+chain_run; chain_expect "旁挂 sha256 不符 -> 30" 30 "校验失败"
+chain_setup
+sed -i 's/"schema":1/"schema":2/' "$CHAIN_T/inbox/node.json"
+chain_run; chain_expect "旁挂 schema 不认识 -> 30" 30 "不认识"
+# 归档里没有 meta.json（旁挂清单按新 tarball 重算，① 过得去，卡在 ②）
+chain_setup
+_ct=$(mktemp -d); mkdir -p "$_ct/bin"; echo stub >"$_ct/bin/stub"
+(cd "$_ct" && tar -czf "$CHAIN_T/inbox/node-24.19.0.tar.gz" .); rm -rf "$_ct"
+printf '{"schema":1,"layer":"node","version":"24.19.0","pnpm":"11.28.5","sha256":"%s"}\n' \
+    "$(sha256sum "$CHAIN_T/inbox/node-24.19.0.tar.gz" | cut -d' ' -f1)" >"$CHAIN_T/inbox/node.json"
+chain_run; chain_expect "归档里没有 node.meta.json -> 30" 30 "meta.json"
+# 归档内 meta 与旁挂清单不一致（同一个 tarball，清单里的版本被改过）
+chain_setup
+sed -i 's/"version":"24.19.0"/"version":"24.19.1"/' "$CHAIN_T/inbox/node.json"
+chain_run; chain_expect "meta 与清单不一致 -> 30" 30 "不一致"
+# manifest.layers
+chain_setup
+chain_layers_manifest "$(sha256sum "$CHAIN_P/dsh-0.2.0-rc.2.tar.gz" | cut -d' ' -f1)"
+chain_run; chain_expect "manifest.layers 对得上 -> 0" 0 "manifest.layers 一致"
+chain_setup
+chain_layers_manifest "1111111111111111111111111111111111111111111111111111111111111111"
+chain_run; chain_expect "manifest.layers 不符 -> 30" 30 "manifest.layers 不符"
+chain_setup
+printf '{"schema":1,"baked":"0.2.0-rc.2","floor":"0.2.0-rc.2","layers":{"base/node":"REPLACE_ME","base/dsh-0.2.0-rc.2":"REPLACE_ME"}}\n' >"$CHAIN_T/manifest.json"
+chain_run; chain_expect "manifest.layers 是 REPLACE_ME -> 0（跳过并明说）" 0 "跳过清单比对"
+chain_setup
+chain_layers_manifest "1111111111111111111111111111111111111111111111111111111111111111"
+sed -i 's/"layers":{/"guards":{"verify_layer_hashes":false},"layers":{/' "$CHAIN_T/manifest.json"
+chain_run; chain_expect "guards.verify_layer_hashes=false -> 0" 0 "bootstrap 完成"
+
+echo
+echo "== 2.3) 版本号要拼进路径：带 / 的一律不认（审计 #16） =="
+# 把归档内 meta 与旁挂清单一起改成坏版本（② 对得上，放行到版本号校验这一步）
+chain_bad_ver() { # $1=kind(node|dsh) $2=坏版本
+    _bv=$2
+    _ct=$(mktemp -d); mkdir -p "$_ct/bin"; echo stub >"$_ct/bin/stub"
+    if [ "$1" = node ]; then
+        printf '{"schema":1,"layer":"node","created_at":1704067200,"version":"%s","pnpm":"11.28.5"}\n' "$_bv" >"$_ct/node.meta.json"
+        _tar="$CHAIN_T/inbox/node-24.19.0.tar.gz"; _j="$CHAIN_T/inbox/node.json"; _k='"version"'
+    else
+        printf '{"schema":1,"layer":"dsh","created_at":1704067200,"baked":"%s","distro":{"name":"ubuntu","release":"noble","version":"24.04","libc":"glibc"}}\n' "$_bv" >"$_ct/dsh.meta.json"
+        _tar="$CHAIN_T/inbox/dsh-0.2.0-rc.2.tar.gz"; _j="$CHAIN_T/inbox/dsh.json"; _k='"baked"'
+    fi
+    (cd "$_ct" && tar -czf "$_tar" .); rm -rf "$_ct"
+    sed -i "s#$_k:\"[^\"]*\"#$_k:\"$_bv\"#" "$_j"
+    sed -i "s#\"sha256\":\"[0-9a-f]*\"#\"sha256\":\"$(sha256sum "$_tar" | cut -d' ' -f1)\"#" "$_j"
+}
+chain_setup; chain_bad_ver dsh '0.2.0-rc.2/../../evil'; chain_run
+if [ "$_crc" -eq 30 ] && [ ! -e "$CHAIN_T/evil" ] && printf '%s' "$_co" | grep -q 'baked 不是合法版本号'; then
+    _ok "dsh.json 的 baked 带 ../ -> 30，DSH_ROOT 外面没多出东西"
+else
+    _no "baked 带 ../" "rc=$_crc；evil 存在=$([ -e "$CHAIN_T/evil" ] && echo yes || echo no)；$_co"
+fi
+rm -rf "$CHAIN_T" "$CHAIN_P" 2>/dev/null || true
+# 更坏的一种：旧层在的时候，promote_layer 会把 base/dsh-<前缀> 整个 mv 到 DSH_ROOT 外面去
+chain_setup; chain_run        # 先正常装上，base/dsh-0.2.0-rc.2 存在
+chain_bad_ver dsh '0.2.0-rc.2/../../evil'; chain_run
+if [ "$_crc" -eq 30 ] && [ -d "$CHAIN_T/base/dsh-0.2.0-rc.2" ] && [ ! -e "$CHAIN_T/evil.old" ] && [ ! -e "$CHAIN_T/evil" ]; then
+    _ok "旧层在 + baked 带 ../ -> 30，旧层原封不动、没被 mv 走"
+else
+    _no "旧层被 mv 走" "rc=$_crc；旧层在=$([ -d "$CHAIN_T/base/dsh-0.2.0-rc.2" ] && echo yes || echo no)；evil.old 存在=$([ -e "$CHAIN_T/evil.old" ] && echo yes || echo no)；$_co"
+fi
+rm -rf "$CHAIN_T" "$CHAIN_P" 2>/dev/null || true
+chain_setup; chain_bad_ver node 'x/y'; chain_run; chain_expect "node.json 的 version 带 / -> 30" 30 "version 不是合法版本号"
+chain_setup; chain_bad_ver dsh ''; chain_run; chain_expect "dsh.json 没有 baked -> 30（不再拿文件名猜）" 30 "baked 不是合法版本号"
+
+echo "== 2.4) active 指针里不是版本号：start 拒绝、status 说清楚 =="
+printf '../../etc\n' >"$T/active"
+run_has "active 指针带 ../ -> start 30" 30 "不是版本号" SVC_RUN start
+run_has "status 报 invalid（不是版本号）" 0 "invalid（不是版本号）" SVC_RUN status
+printf '%s\n' "0.2.0-rc.2" >"$T/active"      # 装回去，后面的小节还要用
+
+echo
 echo "== 2.5) 版本闸门：放一份 manifest（baked = 当前 active）"
 cat >"$T/manifest.json" <<EOF
 {"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2"}
@@ -111,13 +256,74 @@ run_has "status 报版本闸门 ok" 0 "ok (baked)" SVC_RUN status
 echo
 echo "== 3) 幂等矩阵（契约③）"
 run "start -> 0" 0 SVC_RUN start
+if [ -s "$T/run/dsh.pid.stamp" ] && [ "$(cat "$T/run/dsh.pid.stamp")" = "$(awk '{print $22}' "/proc/$(cat "$T/run/dsh.pid")/stat" 2>/dev/null)" ]; then
+    _ok "落盘的进程启动时刻与进程一致"
+else
+    _no "启动时刻 stamp" "$(cat "$T/run/dsh.pid.stamp" 2>/dev/null || echo 无)"
+fi
 run_has "start 第二次 -> 10" 10 "already running" SVC_RUN start
 run_has "status 报 running + node ok" 0 "node      : ok" SVC_RUN status
 run "stop -> 0" 0 SVC_RUN stop
+if [ ! -e "$T/run/dsh.pid" ] && [ ! -e "$T/run/dsh.pid.stamp" ]; then
+    _ok "stop 清掉 pid 与 stamp"
+else
+    _no "stop 清理" "$(ls "$T/run")"
+fi
 run_has "stop 第二次 -> 10" 10 "already stopped" SVC_RUN stop
 run "restart -> 0" 0 SVC_RUN restart
 run "restart 第二次 -> 0（幂等）" 0 SVC_RUN restart
 SVC_RUN stop >/dev/null 2>&1
+
+echo
+echo "== 3.5) PID 文件必须验身份：PID 被复用 / 跨重启残留时，不许误判、不许杀错 =="
+# 一个无关进程（自己的进程组）：把它的 pid 写进 dsh.pid，stamp 故意对不上
+setsid sleep 300 >/dev/null 2>&1 &
+_VICTIM=$!
+sleep 1
+printf '%s\n' "$_VICTIM" >"$T/run/dsh.pid"
+printf '1\n' >"$T/run/dsh.pid.stamp"
+run_has "PID 被复用：start 不该报 already running" 0 "started" SVC_RUN start
+if kill -0 "$_VICTIM" 2>/dev/null; then
+    _ok "start 没有碰无关进程"
+else
+    _no "start 杀了无关进程" "pid=$_VICTIM"
+fi
+SVC_RUN stop >/dev/null 2>&1
+# 再把 dsh.pid 换成那个无关进程，模拟「stop 时 PID 已被复用」
+printf '%s\n' "$_VICTIM" >"$T/run/dsh.pid"
+printf '1\n' >"$T/run/dsh.pid.stamp"
+SVC_RUN stop >/dev/null 2>&1
+if kill -0 "$_VICTIM" 2>/dev/null; then
+    _ok "stop 没有杀无关进程"
+else
+    _no "stop 杀了无关进程" "pid=$_VICTIM"
+fi
+kill "$_VICTIM" 2>/dev/null || true
+# 指向已死进程的旧记录（崩溃 / 重启后）：start 正常起
+printf '999999\n' >"$T/run/dsh.pid"
+printf '1\n' >"$T/run/dsh.pid.stamp"
+run "PID 文件指向已死进程：start -> 0" 0 SVC_RUN start
+SVC_RUN stop >/dev/null 2>&1
+
+echo
+echo "== 3.6) 进程自己没了之后 stop：运行态文件照样要清（token 不能留在盘上）=="
+SVC_RUN start >/dev/null 2>&1
+kill -9 "$(cat "$T/run/dsh.pid")" 2>/dev/null
+sleep 1
+printf '{"schema":1,"port":45037,"token":"SECRET","pid":1,"runtime":"fake"}\n' >"$T/run/dsh.json"
+run_has "进程已死：stop -> 10" 10 "already stopped" SVC_RUN stop
+if [ ! -e "$T/run/dsh.json" ] && [ ! -e "$T/run/dsh.pid" ] && [ ! -e "$T/run/dsh.pid.stamp" ]; then
+    _ok "stop 清掉 dsh.json（含 token）与 pid 文件"
+else
+    _no "stop 清理" "$(ls "$T/run")"
+fi
+# real 运行时同理：没有进程时也要走卸载（这里没有真挂载，umount 失败被吞掉，回 10）
+_out=$(DSH_RUNTIME=real DSH_CONTAINER_ROOTFS="$T/notroot" sh "$SVC" stop 2>&1); _rc=$?
+if [ "$_rc" -eq 10 ]; then
+    _ok "real 运行时无进程：stop -> 10（走卸载路径）"
+else
+    _no "real 运行时无进程 stop" "rc=$_rc: $_out"
+fi
 
 echo
 echo "== 4) 环境钉死（契约②）"
@@ -140,28 +346,68 @@ echo "== 5) 非交互（契约①）：stdin 挂着不动的管道也不该阻�
 if [ $? -eq 0 ]; then _ok "stdin 被钉住时不阻塞"; else _no "非交互" "超时或被读走"; fi
 
 echo
-echo "== 6) 两层复用：换 DSH 版本时 Node 层不该重装"
-_node_stamp=$(cat "$T/base/node/.layer" 2>/dev/null)
+echo "== 6) 两层复用：换 DSH 版本时 Node 层不该重装（不删 bootstrap.json 也得换得动）"
+_node_ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$T/base/node/.layer" 2>/dev/null)
 make_layer dsh 0.2.1-rc.2 "$PKG"
 SVC_RUN install "$PKG/dsh-0.2.1-rc.2.tar.gz" >/dev/null 2>&1
 SVC_RUN install "$PKG/dsh.json" >/dev/null 2>&1
-rm -f "$T/run/bootstrap.json"    # 模拟"有新版本待自举"
+# 不删 run/bootstrap.json：state 还是 ready，靠 inbox 与已装层的哈希对账判断「有新版本待自举」
 _out=$(sh "$SVC" bootstrap --offline 2>&1); _rc=$?
 if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q '复用'; then
     _ok "Node 层被复用（两层的收益）"
 else
     _no "Node 层复用" "rc=$_rc；$_out"
 fi
-if [ "$(cat "$T/base/node/.layer" 2>/dev/null)" = "$_node_stamp" ]; then
-    _ok "Node 层标记未被重写"
+if [ "$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$T/base/node/.layer" 2>/dev/null)" = "$_node_ver" ]; then
+    _ok "Node 层版本标记未变（.layer 只补了 sha256）"
 else
-    _no "Node 层标记" "被意外重写"
+    _no "Node 层标记" "版本被意外改写"
 fi
 if [ "$(cat "$T/active" 2>/dev/null)" = "0.2.1-rc.2" ]; then
     _ok "active 切到 0.2.1-rc.2"
 else
     _no "active 切换" "实得 $(cat "$T/active" 2>/dev/null)"
 fi
+
+echo
+echo "== 6.5) 幂等靠对账，不靠「一旦 ready 就永远回 10」"
+run_has "inbox 没变 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
+# 装完删 tarball 省空间：已装层保留，不算缺件
+rm -f "$T/inbox"/node-*.tar.gz "$T/inbox"/dsh-*.tar.gz
+run_has "inbox 清空 + 已就绪 -> 10（保留已装层）" 10 "已装层保留" SVC_RUN bootstrap --offline
+SVC_RUN install "$PKG/node-24.19.0.tar.gz" >/dev/null 2>&1
+run_has "inbox 只有 node 一层 -> 10（不半途而废）" 10 "已装层保留" SVC_RUN bootstrap --offline
+SVC_RUN install "$PKG/dsh-0.2.1-rc.2.tar.gz" >/dev/null 2>&1
+# 旧版本留下的 .layer 没有 sha256：对不上就重新自举一次，之后又回到幂等
+printf '{"layer":"node","version":"24.19.0"}\n' >"$T/base/node/.layer"
+printf '{"layer":"dsh","version":"0.2.1-rc.2"}\n' >"$T/base/dsh-0.2.1-rc.2/.layer"
+run_has "旧 .layer 没有 sha256 -> 重新自举一次" 0 "重新自举" SVC_RUN bootstrap --offline
+run_has "自举后恢复幂等 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
+
+echo
+echo "== 6.6) run/bootstrap.json 显式 600（开机钩子跑在 umask 0 下，真机实测落成 666）=="
+_mode_of() { stat -c %a "$1" 2>/dev/null || ls -l "$1" 2>/dev/null | awk '{print $1}'; }
+_is600() { _m=$(_mode_of "$1"); [ "$_m" = "600" ] || [ "$_m" = "-rw-------" ]; }
+T3=$(mktemp -d /tmp/dsh-svc-test.XXXXXX)
+_out=$( ( umask 000; DSH_ROOT="$T3" sh "$SVC" bootstrap ) 2>&1 ); _rc=$?
+if _is600 "$T3/run/bootstrap.json"; then
+    _ok "umask 0 下新建的 bootstrap.json 是 600（实得 $(_mode_of "$T3/run/bootstrap.json")）"
+else
+    _no "bootstrap.json 新建权限" "rc=$_rc；实得 $(_mode_of "$T3/run/bootstrap.json")；$_out"
+fi
+if grep -q '"state":"failed"' "$T3/run/bootstrap.json" 2>/dev/null; then
+    _ok "内容没被收紧改动（state=failed）"
+else
+    _no "bootstrap.json 内容" "$(cat "$T3/run/bootstrap.json" 2>/dev/null)"
+fi
+chmod 666 "$T3/run/bootstrap.json" 2>/dev/null
+( umask 000; DSH_ROOT="$T3" sh "$SVC" bootstrap ) >/dev/null 2>&1
+if _is600 "$T3/run/bootstrap.json"; then
+    _ok "上一版留下的 666 旧文件再写一次就收紧到 600"
+else
+    _no "bootstrap.json 旧文件收紧" "实得 $(_mode_of "$T3/run/bootstrap.json")"
+fi
+rm -rf "$T3" 2>/dev/null || true
 
 echo
 echo "== 7) 退出码 20 / 40（故障注入）"
@@ -173,7 +419,6 @@ SVC_RUN stop >/dev/null 2>&1
 make_layer dsh 0.3.0-rc.1 "$PKG"
 SVC_RUN install "$PKG/dsh-0.3.0-rc.1.tar.gz" >/dev/null 2>&1
 SVC_RUN install "$PKG/dsh.json" >/dev/null 2>&1
-rm -f "$T/run/bootstrap.json"
 _out=$(DSH_FAULT=switch sh "$SVC" bootstrap --offline 2>&1); _rc=$?
 if [ "$_rc" -eq 40 ]; then _ok "切换失败 -> 40"; else _no "退出码 40" "实得 $_rc: $_out"; fi
 if [ "$(cat "$T/active" 2>/dev/null)" = "0.2.1-rc.2" ]; then
@@ -228,21 +473,57 @@ else
     _ok "50 时没有起进程"
 fi
 
-# 10.3 .layer 里版本读不出 -> 50 invalid-installed
-mkdir -p "$T/base/dsh-broken"
-printf '{"layer":"dsh"}\n' >"$T/base/dsh-broken/.layer"
-printf '%s\n' "broken" >"$T/active"
+# 10.3 .layer 里版本读不出 -> 50 invalid-installed（层名得是合法版本号：指针内容会被校验）
+mkdir -p "$T/base/dsh-0.2.1-rc.9"
+printf '{"layer":"dsh"}\n' >"$T/base/dsh-0.2.1-rc.9/.layer"
+printf '%s\n' "0.2.1-rc.9" >"$T/active"
 cat >"$T/manifest.json" <<EOF
 {"schema":1,"baked":"0.2.0-rc.2","floor":"0.2.0-rc.2"}
 EOF
 run_has "installed 读不出 -> 50" 50 "invalid-installed" SVC_RUN start
 
-# 10.4 alpha 用户层 -> 启动 + 安全模式标记
+# 10.4 非 rc 预发布用户层：安全模式没实现 → 默认 50，显式放行才起（审计 #12）
 mkdir -p "$T/base/dsh-0.2.2-alpha.5"
 printf '{"layer":"dsh","version":"0.2.2-alpha.5"}\n' >"$T/base/dsh-0.2.2-alpha.5/.layer"
 printf '%s\n' "0.2.2-alpha.5" >"$T/active"
-run_has "alpha 用户层 -> 启动 + 安全模式" 0 "安全模式" SVC_RUN start
+run_has "alpha 用户层 -> 50（安全模式未实现）" 50 "安全模式" SVC_RUN start
+run_has "拒绝时明说怎么放行" 50 "DSH_ALLOW_ALPHA" SVC_RUN start
+if pgrep -f "sleep 600" >/dev/null 2>&1; then
+    _no "alpha 被拒时不该起进程" "仍有 sleep 600 残留"
+else
+    _ok "alpha 被拒时没有起进程"
+fi
+run_has "status 报 deny (alpha-needs-safe-mode)" 0 "alpha-needs-safe-mode" SVC_RUN status
+_out=$(DSH_ALLOW_ALPHA=1 sh "$SVC" start 2>&1); _rc=$?
+if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q '已显式放行'; then
+    _ok "DSH_ALLOW_ALPHA=1 -> 启动，并明说没进安全模式"
+else
+    _no "DSH_ALLOW_ALPHA=1 放行" "rc=$_rc: $_out"
+fi
+run_has "放行后 status 报「已显式放行」" 0 "已显式放行" env DSH_ALLOW_ALPHA=1 sh "$SVC" status
 SVC_RUN stop >/dev/null 2>&1
+: >"$T/state/allow-alpha"
+run_has "state/allow-alpha 文件 -> 启动" 0 "已显式放行" SVC_RUN start
+SVC_RUN stop >/dev/null 2>&1
+rm -f "$T/state/allow-alpha"
+
+# 10.4b 低于 baked 的 alpha（floor < installed < baked）：通道判据不比大小，同样要拦
+cat >"$T/manifest.json" <<EOF
+{"schema":1,"baked":"0.2.1-rc.2","baked_seq":2,"floor":"0.2.0-rc.2"}
+EOF
+mkdir -p "$T/base/dsh-0.2.1-alpha.5"
+printf '{"layer":"dsh","version":"0.2.1-alpha.5"}\n' >"$T/base/dsh-0.2.1-alpha.5/.layer"
+printf '%s\n' "0.2.1-alpha.5" >"$T/active"
+run_has "低于 baked 的 alpha -> 50" 50 "安全模式" SVC_RUN start
+# 同一条线上换成 rc：不受影响
+mkdir -p "$T/base/dsh-0.2.1-rc.1"
+printf '{"layer":"dsh","version":"0.2.1-rc.1"}\n' >"$T/base/dsh-0.2.1-rc.1/.layer"
+printf '%s\n' "0.2.1-rc.1" >"$T/active"
+run_has "低于 baked 的 rc -> 正常启动" 0 "version-ok" SVC_RUN start
+SVC_RUN stop >/dev/null 2>&1
+cat >"$T/manifest.json" <<EOF
+{"schema":1,"baked":"0.2.0-rc.2","baked_seq":2,"floor":"0.2.0-rc.2"}
+EOF
 
 # 10.5 manifest 缺失 -> 50，但 status 仍要能说明原因
 mv "$T/manifest.json" "$T/manifest.json.bak"
@@ -253,6 +534,22 @@ mv "$T/manifest.json.bak" "$T/manifest.json"
 # 10.6 恢复正常：闸门 ok 且能启动
 printf '%s\n' "0.2.1-rc.2" >"$T/active"
 run_has "闸门恢复 ok" 0 "version-ok" SVC_RUN start
+SVC_RUN stop >/dev/null 2>&1
+
+# 10.7 Node 层的 floor（manifest.node_floor）：低于就 50，status 照实报（审计 #17）
+cat >"$T/manifest.json" <<EOF
+{"schema":1,"baked":"0.2.0-rc.2","baked_seq":2,"floor":"0.2.0-rc.2","node_floor":"26.13.1"}
+EOF
+run_has "Node 层 24.19.0 低于 node_floor 26.13.1 -> 50" 50 "node_floor" SVC_RUN start
+run_has "status 报 deny (node-below-floor)" 0 "node-below-floor" SVC_RUN status
+cat >"$T/manifest.json" <<EOF
+{"schema":1,"baked":"0.2.0-rc.2","baked_seq":2,"floor":"0.2.0-rc.2","node_floor":"abc"}
+EOF
+run_has "node_floor 本身不合法 -> 50" 50 "node_floor" SVC_RUN start
+cat >"$T/manifest.json" <<EOF
+{"schema":1,"baked":"0.2.0-rc.2","baked_seq":2,"floor":"0.2.0-rc.2","node_floor":"24.0.0"}
+EOF
+run_has "Node 层不低于 node_floor -> 正常启动" 0 "version-ok" SVC_RUN start
 SVC_RUN stop >/dev/null 2>&1
 
 echo
@@ -281,8 +578,130 @@ run_has "没有运行态时说未在运行" 0 "（未在运行）" SVC_RUN statu
 # 造一份"实际是 real"的运行记录：配置仍然是 fake，两句话都得出现
 mkdir -p "$T/run" 2>/dev/null || true
 printf '{"schema":1,"port":1,"runtime":"real"}\n' >"$T/run/dsh.json"
-run_has "配置与实际不一致时两个都报" 0 "（run/dsh.json: real）" SVC_RUN status
+run_has "配置与实际不一致时两个都报" 0 "run/dsh.json: real" SVC_RUN status
+run_has "旧记录不许冒充现状" 0 "旧记录" SVC_RUN status
 rm -f "$T/run/dsh.json"
+
+echo
+echo "== 11a) manifest 的 runtime.*：真读了，不合法就退回默认（审计 #17） =="
+# rt_real_start 要 root + 真容器，这里把取值的函数原文抽出来单跑（与 service.sh 里是同一段文本）。
+sed -n '/^json_field()/,/^}/p;/^json_num()/,/^}/p;/^rt_runtime_opts()/,/^}/p' "$SVC" >"$T/opts.sh"
+_rt() { # $1=manifest 内容 -> "cmd profile port"
+    printf '%s\n' "$1" >"$T/m.json"
+    ( . "$T/opts.sh"; MANIFEST_FILE="$T/m.json"; rt_runtime_opts; printf '%s %s %s\n' "$RT_CMD" "$RT_PROFILE" "$RT_PORT" )
+}
+_rt_expect() { # $1=描述 $2=期望 $3=manifest
+    _got=$(_rt "$3")
+    if [ "$_got" = "$2" ]; then _ok "$1"; else _no "$1" "期望 '$2' 实得 '$_got'"; fi
+}
+_rt_expect "模板里的默认值原样读出" "dsh web 0" '{"runtime":{"dsh_cmd":"dsh","web_profile":"web","port":0}}'
+_rt_expect "port 改了会读进去" "dsh web 8080" '{"runtime":{"dsh_cmd":"dsh","web_profile":"web","port":8080}}'
+_rt_expect "生成器产出的多行 manifest 同样读得到" "dsh web 8080" '{
+  "runtime": {
+    "dsh_cmd": "dsh",
+    "web_profile": "web",
+    "port": 8080
+  }
+}'
+_rt_expect "不合法的值退回默认（不猜、不执行）" "dsh web 0" '{"runtime":{"dsh_cmd":"../evil","web_profile":"web;rm -rf /","port":99999}}'
+_rt_expect "manifest 没有 runtime 段 -> 默认" "dsh web 0" '{"baked":"0.2.0-rc.2"}'
+
+echo
+echo "== 11b) 启动管道的后台 reader：失败路径不许泄漏进程（审计 #14） =="
+# rt_real_start 要 root + 真容器，这里把两个函数的原文抽出来单跑（与 service.sh 里是同一段文本）。
+sed -n '/^rt_reader()/,/^}/p;/^rt_reader_stop()/,/^}/p' "$SVC" >"$T/reader.sh"
+_gone() { ! kill -0 "$1" 2>/dev/null; }
+# (a) 没有写端：reader 卡在 open(fifo) 上
+mkfifo "$T/f1" "$T/r1"
+( . "$T/reader.sh"; rt_reader "$T/f1" "$T/r1" ) </dev/null >/dev/null 2>&1 &
+_rp=$!
+sleep 1
+if _gone "$_rp"; then
+    _no "reader 没有阻塞" "前提不成立，这条测不出东西"
+else
+    _ok "没有写端时 reader 阻塞在 open 上（泄漏的前提）"
+fi
+( . "$T/reader.sh"; RT_READER_PID=$_rp; rt_reader_stop )
+sleep 1
+if _gone "$_rp"; then _ok "阻塞在 open 上的 reader 被收掉"; else _no "reader 没被收掉" "pid=$_rp"; kill "$_rp" 2>/dev/null; fi
+# (b) 写端写了启动行、但主壳已超时没人读 .boot.res：reader 卡在写结果 fifo 上
+mkfifo "$T/f2" "$T/r2"
+( . "$T/reader.sh"; rt_reader "$T/f2" "$T/r2" ) </dev/null >/dev/null 2>&1 &
+_rp=$!
+( exec 3>"$T/f2"; printf 'dsh web: http://127.0.0.1:45017/?token=abc\n' >&3; sleep 20 ) &
+_wp=$!
+sleep 1
+( . "$T/reader.sh"; RT_READER_PID=$_rp; rt_reader_stop )
+sleep 1
+if _gone "$_rp"; then _ok "卡在写 .boot.res 的 reader 被收掉"; else _no "reader 没被收掉" "pid=$_rp"; kill "$_rp" 2>/dev/null; fi
+kill "$_wp" 2>/dev/null || true
+# (c) 正常路径：写端写完启动行就关 → reader 自己读到 EOF 退出，不用杀
+mkfifo "$T/f3" "$T/r3"
+( . "$T/reader.sh"; rt_reader "$T/f3" "$T/r3" ) </dev/null >/dev/null 2>&1 &
+_rp=$!
+( exec 3>"$T/f3"; printf 'dsh web: http://127.0.0.1:45017/?token=abc\n' >&3; exec 3>&- )
+_line=$(timeout 5 sh -c 'IFS= read -r l <"$1" && printf "%s" "$l"' sh "$T/r3" 2>/dev/null)
+_i=0
+while [ "$_i" -lt 30 ] && ! _gone "$_rp"; do sleep 0.1 2>/dev/null || sleep 1; _i=$((_i + 1)); done
+if [ "$_line" = 'dsh web: http://127.0.0.1:45017/?token=abc' ] && _gone "$_rp"; then
+    _ok "正常路径：启动行被转交，写端关闭后 reader 自己退出"
+else
+    _no "正常路径不对" "line='$_line' reader_gone=$(_gone "$_rp" && echo yes || echo no)"; kill "$_rp" 2>/dev/null
+fi
+# rt_fail 真的调用了收尾（静态检查：函数体里有 rt_reader_stop）
+if sed -n '/^rt_fail()/,/^}/p' "$SVC" | grep -q 'rt_reader_stop'; then
+    _ok "rt_fail 会先收 reader"
+else
+    _no "rt_fail 没调用 rt_reader_stop" ""
+fi
+
+echo
+echo "== 11c) 旧层清理：.old、staging 残留、更早的层都删；active / baked / 换层前那一层留着（审计 #21） =="
+mkdir -p "$T/base/dsh-0.1.0-rc.1" "$T/base/dsh-0.2.1-rc.2.old" "$T/base/.staging-dsh-0.1.9"
+printf '{"layer":"dsh","version":"0.1.0-rc.1"}\n' >"$T/base/dsh-0.1.0-rc.1/.layer"
+make_layer dsh 0.4.0-rc.1 "$PKG"
+SVC_RUN install "$PKG/dsh-0.4.0-rc.1.tar.gz" >/dev/null 2>&1
+SVC_RUN install "$PKG/dsh.json" >/dev/null 2>&1
+run "换到 0.4.0-rc.1 -> 0" 0 SVC_RUN bootstrap --offline
+if [ ! -e "$T/base/dsh-0.1.0-rc.1" ] && [ ! -e "$T/base/dsh-0.2.1-rc.2.old" ] && [ ! -e "$T/base/.staging-dsh-0.1.9" ]; then
+    _ok "更早的层 / .old / staging 残留都清了"
+else
+    _no "旧层没清" "$(ls -A "$T/base" | tr '\n' ' ')"
+fi
+if [ "$(cat "$T/active" 2>/dev/null)" = "0.4.0-rc.1" ] && [ -d "$T/base/dsh-0.4.0-rc.1" ] \
+   && [ -d "$T/base/dsh-0.2.1-rc.2" ] && [ -d "$T/base/dsh-0.2.0-rc.2" ] && [ -d "$T/base/node" ]; then
+    _ok "active / 换层前那一层 / manifest 的 baked / node 层都留着"
+else
+    _no "该留的层被删了" "active=$(cat "$T/active" 2>/dev/null)；base: $(ls -A "$T/base" | tr '\n' ' ')"
+fi
+
+echo
+echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="
+# 按 customize.sh 的结果把壳落到 DSH_ROOT，再原样跑模块的开机钩子
+T2=$(mktemp -d /tmp/dsh-boot.XXXXXX)
+PKG2=$(mktemp -d /tmp/dsh-pkg2.XXXXXX)
+make_layer node 24.19.0 "$PKG2"
+make_layer dsh 0.2.0-rc.2 "$PKG2"
+mkdir -p "$T2/lib"
+cp "$SVC" "$T2/service.sh"
+cp "$ROOT/lib/semver-gate.sh" "$ROOT/lib/errors.sh" "$T2/lib/"
+printf '{"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2"}\n' >"$T2/manifest.json"
+for f in node-24.19.0.tar.gz node.json dsh-0.2.0-rc.2.tar.gz dsh.json; do
+    DSH_ROOT="$T2" sh "$SVC" install "$PKG2/$f" >/dev/null 2>&1
+done
+DSH_ROOT="$T2" sh "$SVC" bootstrap --offline >/dev/null 2>&1
+_out=$( ( unset DSH_RUNTIME; DSH_ROOT="$T2" DSH_CONTAINER_ROOTFS=/nonexistent-rootfs sh "$ROOT/baseline/module/service.sh" ) 2>&1 ); _rc=$?
+if [ "$_rc" -eq 60 ] && printf '%s' "$_out" | grep -q 'rootfs 不存在'; then
+    _ok "开机钩子默认走 real（rootfs 缺失 -> 60）"
+else
+    _no "开机钩子默认 real" "rc=$_rc: $_out"
+fi
+if pgrep -f "sleep 600" >/dev/null 2>&1; then
+    _no "开机路径不该起 fake 的 sleep 600" "有残留"
+else
+    _ok "开机路径没有起 fake 进程"
+fi
+rm -rf "$T2" "$PKG2" 2>/dev/null || true
 
 echo
 printf '结果: %d 通过 / %d 失败\n' "$PASS" "$FAIL"

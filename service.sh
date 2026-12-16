@@ -10,7 +10,8 @@
 #
 # 版本闸门（ADR-026）:
 #   判定 = lib/semver-gate.sh 的 semver_decide（纯函数，不读盘）
-#   处置 = 本文件：低于 floor 先试回落 baked，回落不了才 50；alpha 只标记安全模式
+#   处置 = 本文件：低于 floor 先试回落 baked，回落不了才 50；
+#         非 rc 预发布默认 50（安全模式未实现），显式放行才起
 #
 # 两层布局（research §4.2；2026-10-18 裁决：两层优于单层）:
 #   base/node/             Node 层（node + npm + pnpm），不随 DSH 版本变
@@ -18,7 +19,9 @@
 #   active                 一行：DSH 层名（= payload 的 baked）
 #   inbox/                 node-<ver>.tar.gz + node.json · dsh-<baked>.tar.gz + dsh.json
 #
-# 测试缝（只给 tools/test-service.sh 用）: DSH_ROOT / DSH_RUNTIME=fake / DSH_FAULT=stop|switch
+# 测试缝（只给 tools/test-service.sh 用）: DSH_ROOT / DSH_RUNTIME=fake / DSH_FAULT=stop|switch|copy
+# DSH_ALLOW_ALPHA=1 不是测试缝：非 rc 预发布的放行开关（另见 state/allow-alpha）
+# DSH_RUNTIME 默认 real（生产路径）；fake 只在测试里显式给 —— 开机钩子不传任何变量。
 
 exec 0</dev/null
 set -u
@@ -42,14 +45,30 @@ RUN_DIR="$DSH_ROOT/run"
 LOG_DIR="$DSH_ROOT/log"
 ACTIVE_FILE="$DSH_ROOT/active"
 PID_FILE="$RUN_DIR/dsh.pid"
+PID_STAMP="$RUN_DIR/dsh.pid.stamp"     # 该 pid 的进程启动时刻（/proc/<pid>/stat 第 22 字段），用来验身份
 BOOT_FILE="$RUN_DIR/bootstrap.json"
 LOG_FILE="$LOG_DIR/service.log"
 NODE_DIR="$BASE_DIR/node"
-DSH_RUNTIME=${DSH_RUNTIME:-fake}
+DSH_RUNTIME=${DSH_RUNTIME:-real}
 DSH_FAULT=${DSH_FAULT:-}
 
-mkdir -p "$STATE_DIR" "$BASE_DIR" "$INBOX_DIR" "$RUN_DIR" "$LOG_DIR" "$RUN_DIR/tmp" 2>/dev/null || true
-TMPDIR="$RUN_DIR/tmp"; HOME="$RUN_DIR"; export TMPDIR HOME
+# 只读动词（status / diag / logs / help）和未知动词一个目录都不建：
+# diag 的契约是只读（ADR-030）—— 在「什么都没装」的机器上跑一遍也不该留下任何东西（审计 #11）。
+# TMPDIR 指向的目录此时可能还不存在；这几个动词只用 cat / sed / grep，不落临时文件。
+case ${1:-} in
+    boot|start|stop|restart|bootstrap|install)
+        mkdir -p "$STATE_DIR" "$BASE_DIR" "$INBOX_DIR" "$RUN_DIR" "$LOG_DIR" "$RUN_DIR/tmp" 2>/dev/null || true
+        TMPDIR="$RUN_DIR/tmp"; HOME="$RUN_DIR"; export TMPDIR HOME ;;
+    *)
+        # TMPDIR 只在目录现成时才指向它：指着一个不存在的目录，
+        # mksh 的 heredoc 这类要临时文件的工具会静默失败（设备实测：命中区空着、结论照常打印）。
+        if [ -d "$RUN_DIR/tmp" ]; then
+            TMPDIR="$RUN_DIR/tmp"; export TMPDIR
+        else
+            unset TMPDIR
+        fi
+        HOME="$RUN_DIR"; export HOME ;;
+esac
 
 # 版本闸门的两件输入：manifest 与库。先找模块域（运行时 / 测试缝），再找脚本同级（仓库里跑）
 MANIFEST_FILE=""
@@ -67,13 +86,72 @@ log() {
     printf '%s\n' "$*"
 }
 mark() { printf 'DSH_SERVICE_%s\n' "$*"; }
+# 只打印、不落盘：给只读动词用（diag 报错时不能往 service.log 里添一行）
+say() { printf '%s\n' "$*"; }
+
+# 非 rc 预发布（alpha / beta / dev…）的放行开关。ADR-023 要求它们**强制**禁用全部第三方插件
+# （安全模式），而安全模式还没有实现（ADR-012 决定 B 的带外面）——做不到「强制」就不能假装做到了。
+#   默认：拒绝启动（exit 50）
+#   放行：DSH_ALLOW_ALPHA=1（手动一次性）或 $STATE_DIR/allow-alpha（开机钩子不传变量，靠文件）
+alpha_allowed() {
+    [ "${DSH_ALLOW_ALPHA:-}" = "1" ] && return 0
+    [ -f "$STATE_DIR/allow-alpha" ]
+}
+
+# 层名（= 版本号）会被拼进 base/dsh-<ver> 这样的路径（promote_layer 在那里 mv / rm -rf），
+# 还会原样写进 .layer / bootstrap.json 的 JSON。所以它必须是干净的 semver：
+# 带 / 的「版本」（如 0.2.0-rc.2/../../..）能把 mv / rm -rf 引到 DSH_ROOT 之外去（审计 #16）。
+ver_ok() {
+    case ${1:-} in
+        ''|*/*|*[!0-9A-Za-z.+-]*) return 1 ;;
+    esac
+    if [ -n "$GATE_LIB" ]; then
+        gate_load
+        semver_check "$1"
+        return $?
+    fi
+    # 没有库（模块装坏了）：上面已经挡掉了路径分隔符与空白，路径安全够用；
+    # 语义是否合法留给启动时的版本闸门（缺库本来就 50）。
+    return 0
+}
 
 pid_of() { cat "$PID_FILE" 2>/dev/null; }
-pid_alive() { _p=$(pid_of); [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; }
 
-active_layer() {
+# /proc/<pid>/stat 的第 22 个字段 = 进程启动时刻（clock ticks），跨 exec 不变。
+# 本壳起的进程 comm 里没有空格（sh / chroot / node / sleep），直接数字段即可。
+proc_starttime() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
+
+# 这个 pid 是不是本壳起的那个进程：启动时刻必须与落盘的一致。
+# run/dsh.pid 在 /data 上，进程崩了、手机重启了都还在；PID 被别的进程复用后
+# kill -0 会骗人 —— start 误判 already running（DSH 永不启动），
+# stop / rt_fail 还会以 root 杀掉一个无关的进程组。
+pid_ours() {
+    _p=$(pid_of)
+    [ -n "$_p" ] || return 1
+    case $_p in *[!0-9]*) return 1 ;; esac
+    _want=$(cat "$PID_STAMP" 2>/dev/null)
+    if [ -z "$_want" ]; then
+        # 旧版本起的实例没有 stamp：退回看 cmdline，只认「chroot 进我们的 rootfs 跑 dsh」和测试缝
+        _cmd=$(tr '\0' ' ' <"/proc/$_p/cmdline" 2>/dev/null)
+        case $_cmd in
+            *chroot*"$(rt_container_rootfs)"*|*"/opt/dsh/current/bin/dsh"*) return 0 ;;
+            *"sleep 600"*) [ "$DSH_RUNTIME" = "fake" ] && return 0 ;;
+        esac
+        return 1
+    fi
+    _now=$(proc_starttime "$_p")
+    [ -n "$_now" ] && [ "$_want" = "$_now" ]
+}
+pid_alive() { pid_ours; }
+
+active_raw() { # 指针文件的原样内容（只读、不校验）
     [ -f "$ACTIVE_FILE" ] || return 1
     sed -n '1p' "$ACTIVE_FILE" 2>/dev/null | tr -d ' \r\n'
+}
+active_layer() { # 校验过的层名；指针里不是版本号就当作「没有」
+    _al=$(active_raw) || return 1
+    ver_ok "$_al" || return 1
+    printf '%s\n' "$_al"
 }
 
 dsh_dir_of() { printf '%s/dsh-%s\n' "$BASE_DIR" "${1-}"; }
@@ -95,16 +173,24 @@ boot_state() {
 
 boot_write() {
     _p5=${5-}
-    printf '{"state":"%s","stage":"%s","progress":%s,"error":"%s","payload":"%s"}\n' \
-        "$1" "$2" "$3" "$4" "$_p5" >"$BOOT_FILE" 2>/dev/null || true
+    # 显式 600，和 run/dsh.json 一个规矩：开机钩子是在 umask 0 下跑的（真机实测
+    # bootstrap.json 落成 666）。已存在的文件不受 umask 影响，所以还得再 chmod 一次。
+    ( umask 077
+      printf '{"state":"%s","stage":"%s","progress":%s,"error":"%s","payload":"%s"}\n' \
+          "$1" "$2" "$3" "$4" "$_p5" >"$BOOT_FILE" 2>/dev/null ) || true
+    chmod 600 "$BOOT_FILE" 2>/dev/null || true
 }
 
-json_field() { # $1=file $2=key
-    sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$1" 2>/dev/null | head -n1
+json_field() { # $1=file $2=key（用 # 作分隔符：manifest.layers 的键里有 /）
+    sed -n "s#.*\"$2\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*#\\1#p" "$1" 2>/dev/null | head -n1
 }
 
 json_num() { # $1=file $2=key —— 取数字字段（json_field 只认带引号的值）
-    sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$1" 2>/dev/null | head -n1
+    sed -n "s#.*\"$2\"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*#\\1#p" "$1" 2>/dev/null | head -n1
+}
+
+json_bool() { # $1=file $2=key —— 取 true/false（不带引号，json_field 认不出）
+    sed -n "s#.*\"$2\"[[:space:]]*:[[:space:]]*true.*#true#p;s#.*\"$2\"[[:space:]]*:[[:space:]]*false.*#false#p" "$1" 2>/dev/null | head -n1
 }
 
 first_match() { # $1=glob -> 第一个真实存在的文件
@@ -131,14 +217,25 @@ version_gate() {
     _vg_baked=$(json_field "$MANIFEST_FILE" baked)
     _vg_installed=$(json_field "$(dsh_dir_of "$_layer")/.layer" version)
 
-    . "$GATE_LIB"
+    gate_load
     semver_decide "$_vg_installed" "$_vg_floor" "$_vg_baked"
 
     if [ "$SEMVER_VERDICT" = "ok" ]; then
         if [ "$SEMVER_SAFE_MODE" = "1" ]; then
-            log "版本闸门：installed=${_vg_installed:-空} 属非 rc 预发布（$SEMVER_REASON）→ 需要安全模式（尚未实现，仅标记）"
+            if ! alpha_allowed; then
+                log "版本闸门拒绝启动：installed=${_vg_installed:-空} 属非 rc 预发布（$SEMVER_REASON），安全模式尚未实现（ADR-023 要求强制禁用全部第三方插件）→ 装回 rc，或显式放行（DSH_ALLOW_ALPHA=1 或 $STATE_DIR/allow-alpha）"
+                mark "START version-denied"
+                return 50
+            fi
+            log "版本闸门：installed=${_vg_installed:-空} 属非 rc 预发布（$SEMVER_REASON）→ 已显式放行；安全模式仍未实现，第三方插件没有禁用"
         fi
-        log "版本闸门：ok reason=$SEMVER_REASON installed=${_vg_installed:-空} floor=$_vg_floor baked=$_vg_baked"
+        node_gate_state
+        if [ "$NG_STATE" != "ok" ] && [ "$NG_STATE" != "no-floor" ]; then
+            log "版本闸门拒绝启动：$NG_NOTE → 换 Node 层（重新 bootstrap）"
+            mark "START version-denied"
+            return 50
+        fi
+        log "版本闸门：ok reason=$SEMVER_REASON installed=${_vg_installed:-空} floor=$_vg_floor baked=$_vg_baked node=${NG_VER:-空}"
         mark "START version-ok"
         return 0
     fi
@@ -166,6 +263,36 @@ version_gate() {
     return 50
 }
 
+# 库只 source 一次：它开头会把 SEMVER_VERDICT / SEMVER_REASON 清空，
+# 判完 DSH 再 source 一次（Node 那道）就把刚做出的判定冲掉了。
+gate_load() {
+    [ -n "${GATE_LOADED:-}" ] && return 0
+    . "$GATE_LIB"
+    GATE_LOADED=1
+}
+
+# Node 层的 floor（manifest.node_floor）。DSH 0.3.0-rc.2 的 engines 要求 Node ^24.22.3 || >=26.13.1；
+# 与其等容器里 dsh 自己报一句 engines 不满足，不如起容器之前就拦下来（审计 #17：node_floor 原来是死配置）。
+# 结果放在 NG_STATE / NG_VER / NG_FLOOR / NG_NOTE。
+node_gate_state() {
+    NG_FLOOR=$(json_field "$MANIFEST_FILE" node_floor)
+    NG_VER=$(json_field "$NODE_DIR/.layer" version)
+    NG_NOTE=""
+    if [ -z "$NG_FLOOR" ]; then NG_STATE=no-floor; return 0; fi
+    gate_load
+    if ! semver_check "$NG_FLOOR"; then
+        NG_STATE=invalid-floor; NG_NOTE="manifest 的 node_floor 不是合法版本号（$NG_FLOOR）"; return 0
+    fi
+    if ! semver_check "$NG_VER"; then
+        NG_STATE=invalid; NG_NOTE="Node 层版本读不出或非法（${NG_VER:-空}）"; return 0
+    fi
+    if semver_cmp "$NG_VER" "$NG_FLOOR" && [ "$SEMVER_CMP" = -1 ]; then
+        NG_STATE=below-floor; NG_NOTE="Node 层 $NG_VER 低于 node_floor $NG_FLOOR"; return 0
+    fi
+    NG_STATE=ok
+    return 0
+}
+
 # 只读版（给 status）：不切指针、不启动，只回答"现在这一层允不允许跑"
 version_state() {
     if [ -z "$MANIFEST_FILE" ]; then echo "manifest-missing"; return 0; fi
@@ -174,10 +301,33 @@ version_state() {
     _vs_floor=$(json_field "$MANIFEST_FILE" floor)
     _vs_baked=$(json_field "$MANIFEST_FILE" baked)
     _vs_installed=$(json_field "$(dsh_dir_of "$_vs_layer")/.layer" version)
-    . "$GATE_LIB"
+    gate_load
     semver_decide "$_vs_installed" "$_vs_floor" "$_vs_baked"
-    printf '%s (%s) · installed=%s floor=%s baked=%s safemode=%s' \
-        "$SEMVER_VERDICT" "$SEMVER_REASON" "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}" "$SEMVER_SAFE_MODE"
+    node_gate_state
+    _vs_note="node=${NG_VER:-空}"
+    case $NG_STATE in
+        no-floor) _vs_note="node=${NG_VER:-空}（manifest 没有 node_floor）" ;;
+        below-floor|invalid|invalid-floor)
+            # Node 层过不了 floor：start 会拒绝，status / diag 也要照实说
+            _vs_note=$NG_NOTE
+            # DSH 自己已经被拒时先报 DSH 的原因（start 也是先过 DSH 闸门）；DSH 放行才轮到 Node
+            if [ "$SEMVER_VERDICT" = "ok" ]; then
+                SEMVER_VERDICT=deny; SEMVER_REASON=node-below-floor
+            fi ;;
+    esac
+    if [ "$SEMVER_VERDICT" = "ok" ] && [ "$SEMVER_SAFE_MODE" = "1" ]; then
+        # 与 start 同一套处置：安全模式没实现，非 rc 预发布要么被拒、要么是用户显式放行
+        if alpha_allowed; then
+            printf 'ok (%s) · installed=%s floor=%s baked=%s · 非 rc 预发布已显式放行，安全模式未实现 · %s' \
+                "$SEMVER_REASON" "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}" "$_vs_note"
+        else
+            printf 'deny (alpha-needs-safe-mode) · installed=%s floor=%s baked=%s · 非 rc 预发布：安全模式未实现，start 会拒绝 · %s' \
+                "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}" "$_vs_note"
+        fi
+        return 0
+    fi
+    printf '%s (%s) · installed=%s floor=%s baked=%s safemode=%s · %s' \
+        "$SEMVER_VERDICT" "$SEMVER_REASON" "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}" "$SEMVER_SAFE_MODE" "$_vs_note"
 }
 
 # ---------- 运行时适配层（换容器实现只改这两个函数） ----------
@@ -199,6 +349,7 @@ RT_NODE=$RT_ROOT/node
 RT_DSH=$RT_ROOT/current
 RT_HOME_IN=/root/.dsh
 RT_READY_TIMEOUT=${RT_READY_TIMEOUT:-45}
+RT_VERIFY_TIMEOUT=${RT_VERIFY_TIMEOUT:-30}     # 容器内 dsh --version 对账的超时
 DSH_HOME_HOST="$DSH_ROOT/data/.dsh"
 
 rt_container_rootfs() {
@@ -217,10 +368,36 @@ rt_busybox() {
     return 1
 }
 
+# 挂载表：生产读 /proc/mounts；DSH_MOUNTS_FILE 是测试缝（CI 里没有真挂载可造）
+MOUNTS_FILE=${DSH_MOUNTS_FILE:-/proc/mounts}
+
 rt_is_ro() { # $1=挂载点 -> 0=确实 ro
-    _f=$(grep " $1 " /proc/mounts 2>/dev/null | head -n1 | cut -d' ' -f4)
+    # 同一挂载点可能有多行：remount,ro,bind 常在旧的 rw bind 之上再叠一层 ro。
+    # /proc/mounts 按挂载先后排，**最后一行才是当前生效的那层** —— 取 tail，不取 head。
+    _f=$(grep " $1 " "$MOUNTS_FILE" 2>/dev/null | tail -n1 | cut -d' ' -f4)
     case ",$_f," in *,ro,*) return 0 ;; esac
     return 1
+}
+
+# rootfs 下「不是本壳挂的」挂载点。chroot-distro 的 android-bind 默认 enable：
+# run / login / mount 会把 /data、/system、/sdcard 等整个 Android 根 bind 进 rootfs，
+# 用完也不卸载。本壳只管自己那 6 条，其余的既不动也不装看不见 —— 列出来。
+rt_foreign_mounts() { # $1=rootfs -> 每行一个挂载点
+    _r=$1
+    [ -n "$_r" ] || return 0
+    awk -v r="$_r/" '$2 ~ "^" r { print $2 }' "$MOUNTS_FILE" 2>/dev/null | while IFS= read -r _m; do
+        case $_m in
+            "$_r$RT_NODE"|"$_r$RT_DSH"|"$_r$RT_HOME_IN"|"$_r/proc"|"$_r/dev"|"$_r/dev/pts") ;;
+            *) printf '%s\n' "$_m" ;;
+        esac
+    done
+}
+
+# 给日志 / status / diag 用的一行摘要：条数 + 前几个挂载点；没有则返回 1
+rt_foreign_summary() { # $1=rootfs
+    _fs=$(rt_foreign_mounts "$1")
+    [ -n "$_fs" ] || return 1
+    printf '%s 条（%s）\n' "$(printf '%s\n' "$_fs" | wc -l | tr -d ' ')" "$(printf '%s\n' "$_fs" | head -n 6 | tr '\n' ' ')"
 }
 
 rt_make_ro() { # $1=挂载点
@@ -303,20 +480,49 @@ rt_reader() { # $1=数据 fifo $2=结果 fifo
 rt_parse_port() { printf '%s' "$1" | sed -n 's#.*127\.0\.0\.1:\([0-9][0-9]*\).*#\1#p' | head -n1; }
 rt_parse_token() { printf '%s' "$1" | sed -n 's#.*[?&]token=\([A-Za-z0-9._~-]*\).*#\1#p' | head -n1; }
 
+# 收掉后台 reader。它在两条路上会永远卡住：没有写端时卡在 open(fifo)；主壳等超时后没人读
+# .boot.res，它卡在写结果 fifo 上。两条路 rm -f 都不解阻塞 —— 不杀就每次失败泄漏一个进程（审计 #14）。
+rt_reader_stop() {
+    [ -n "${RT_READER_PID:-}" ] || return 0
+    kill -TERM "$RT_READER_PID" 2>/dev/null || true
+    RT_READER_PID=""
+}
+
 rt_fail() { # $1=原因
+    rt_reader_stop
     _p=$(pid_of)
-    if [ -n "$_p" ]; then
+    if [ -n "$_p" ] && pid_ours; then
         kill -TERM "-$_p" 2>/dev/null || kill -TERM "$_p" 2>/dev/null || true
         sleep 1
         kill -KILL "-$_p" 2>/dev/null || kill -KILL "$_p" 2>/dev/null || true
     fi
-    rm -f "$PID_FILE" "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" 2>/dev/null || true
+    rm -f "$PID_FILE" "$PID_STAMP" "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" 2>/dev/null || true
     [ "$DSH_RUNTIME" = "real" ] && rt_mounts_down
     log "runtime: 起不来（$1）"
     return 1
 }
 
+# manifest 的 runtime.*：三个标量真读（审计 #17：原来整个 runtime 段是死配置）。
+# 值不合法就用默认值 —— 不猜、不让一个坏字段把启动搞崩。
+# 不读的有：extra_args / trusted_hosts（JSON 数组，mksh 里没法稳妥解析）、host（本版固定 127.0.0.1，
+# 局域网访问要另开决定，见 E-L4U-HOST-001 / ADR-006）。模板的 _unwired 里都列着。
+rt_runtime_opts() { # 设置 RT_CMD / RT_PROFILE / RT_PORT
+    RT_CMD=dsh; RT_PROFILE=web; RT_PORT=0
+    [ -n "$MANIFEST_FILE" ] || return 0
+    _ro=$(json_field "$MANIFEST_FILE" dsh_cmd)
+    case $_ro in ''|*[!A-Za-z0-9._-]*) ;; *) RT_CMD=$_ro ;; esac
+    _ro=$(json_field "$MANIFEST_FILE" web_profile)
+    case $_ro in ''|*[!A-Za-z0-9._-]*) ;; *) RT_PROFILE=$_ro ;; esac
+    _ro=$(json_num "$MANIFEST_FILE" port)
+    case $_ro in
+        ''|*[!0-9]*|[0-9][0-9][0-9][0-9][0-9][0-9]*) ;;      # 空 / 非数字 / 六位以上：不可信
+        *) if [ "$_ro" -le 65535 ]; then RT_PORT=$_ro; fi ;;
+    esac
+    return 0
+}
+
 rt_real_start() {
+    rt_runtime_opts
     _r=$(rt_container_rootfs)
     if [ ! -d "$_r" ]; then
         log "runtime: 容器 rootfs 不存在（$_r）—— 先 chroot-distro install <distro>"
@@ -333,6 +539,9 @@ rt_real_start() {
     rt_mounts_down                     # 清上一次的残留（幂等）
     rm -f "$RUN_DIR/layers-rw" 2>/dev/null || true
     rt_mounts_up "$_r" || { rt_mounts_down; return 1; }
+    if _fsum=$(rt_foreign_summary "$_r"); then
+        log "runtime: ⚠️ rootfs 下有 $_fsum 壳没登记的挂载（chroot-distro 的 android-bind？）—— 容器里的进程能碰到它们"
+    fi
 
     rm -f "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" 2>/dev/null || true
     ( umask 077; mkfifo "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" ) 2>/dev/null || {
@@ -343,17 +552,32 @@ rt_real_start() {
     : >"$_dshlog" 2>/dev/null || true
     chmod 600 "$_dshlog" 2>/dev/null || true
 
-    # pid 由子 shell 自己写（setsid 可能会 fork，$! 不一定等于 dsh 的 pid）
-    setsid sh -c 'printf "%s\n" "$$" >"$1"; shift; exec "$@"' sh "$PID_FILE" \
+    # 校验链⑤：跑起来的那个东西是不是它 —— 容器内 dsh --version 必须等于这一层的版本。
+    # payload.md §5 说这是「最重要、也最容易跳过」的一道：之前从没做过。
+    _want_ver=$(json_field "$(dsh_dir_of "$_layer")/.layer" version)
+    _got_ver=$(timeout "$RT_VERIFY_TIMEOUT" chroot "$_r" /usr/bin/env -i \
+        PATH="$RT_NODE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        HOME=/root DSH_HOME="$RT_HOME_IN" \
+        "$RT_DSH/bin/$RT_CMD" --version 2>>"$_dshlog" | head -n1 | tr -d ' \r')
+    _got_ver=${_got_ver#v}
+    if [ "$_got_ver" != "$_want_ver" ]; then
+        rt_fail "容器内 dsh --version = ${_got_ver:-空}，与层版本 ${_want_ver:-空} 不符（看 $LOG_DIR/dsh.log）"
+        return 1
+    fi
+
+    # pid 与启动时刻都由子 shell 自己写（setsid 可能会 fork，$! 不一定等于 dsh 的 pid）；
+    # 启动时刻在 exec 之前取，exec 之后 pid 与 starttime 都不变
+    setsid sh -c 'printf "%s\n" "$$" >"$1"; awk "{print \$22}" "/proc/$$/stat" >"$2"; shift 2; exec "$@"' sh "$PID_FILE" "$PID_STAMP" \
         chroot "$_r" /usr/bin/env -i \
         PATH="$RT_NODE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
         HOME=/root DSH_HOME="$RT_HOME_IN" TMPDIR=/tmp SHELL=/bin/bash LANG=C.UTF-8 TERM=xterm-256color \
-        "$RT_DSH/bin/dsh" web --port 0 --no-open --host 127.0.0.1 \
+        "$RT_DSH/bin/$RT_CMD" "$RT_PROFILE" --port "$RT_PORT" --no-open --host 127.0.0.1 \
         </dev/null >"$RUN_DIR/.boot.fifo" 2>>"$_dshlog" &
     # 必须切断继承来的 fd：否则这个后台 reader 会一直占着调用者的 stdout，
     # 让 `dsh-ctl start | tail` / `$(dsh-ctl start)` 这类用法永远等不到 EOF。
     # （2026-10-29 实测踩到：命令"卡死"，其实 start 早已返回，是管道没关。）
     rt_reader "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" </dev/null >/dev/null 2>&1 &
+    RT_READER_PID=$!
 
     _line=$(timeout "$RT_READY_TIMEOUT" sh -c 'IFS= read -r l <"$1" && printf "%s" "$l"' sh "$RUN_DIR/.boot.res" 2>/dev/null)
     if [ -z "$_line" ]; then
@@ -382,17 +606,27 @@ rt_real_start() {
 }
 
 runtime_start() {
-    if [ "$DSH_RUNTIME" = "fake" ]; then
-        setsid sleep 600 >/dev/null 2>&1 &
-        echo $! >"$PID_FILE"
-        return 0
-    fi
-    rt_real_start
+    case $DSH_RUNTIME in
+        real) rt_real_start ;;
+        fake)
+            # 测试缝：不起容器，只占一个进程位
+            setsid sleep 600 >/dev/null 2>&1 &
+            echo $! >"$PID_FILE"
+            proc_starttime $! >"$PID_STAMP"
+            return 0
+            ;;
+        *)
+            # 拼错就直说，不猜：以前任何非 fake 的值都会掉进 real
+            log "runtime: 不认识的 DSH_RUNTIME=$DSH_RUNTIME（只认 real / fake）"
+            return 1
+            ;;
+    esac
 }
 
 runtime_stop() {
     _p=$(pid_of)
-    if [ -z "$_p" ]; then
+    if [ -z "$_p" ] || ! pid_ours; then
+        rm -f "$PID_FILE" "$PID_STAMP" 2>/dev/null || true
         [ "$DSH_RUNTIME" = "real" ] && rt_mounts_down
         return 10
     fi
@@ -406,7 +640,7 @@ runtime_stop() {
     done
     kill -0 "$_p" 2>/dev/null && { kill -KILL "-$_p" 2>/dev/null || kill -KILL "$_p" 2>/dev/null || true; sleep 1; }
     kill -0 "$_p" 2>/dev/null && return 20
-    rm -f "$PID_FILE" "$RUN_DIR/dsh.json" 2>/dev/null || true
+    rm -f "$PID_FILE" "$PID_STAMP" "$RUN_DIR/dsh.json" 2>/dev/null || true
     [ "$DSH_RUNTIME" = "real" ] && rt_mounts_down
     return 0
 }
@@ -417,6 +651,9 @@ do_start() {
         log "already running (pid $(pid_of))"; mark "START already-running"; return 10
     fi
     _layer=$(active_layer) || _layer=""
+    if [ -z "$_layer" ] && _raw=$(active_raw) && [ -n "$_raw" ]; then
+        log "active 指针里不是版本号（$_raw）：先 bootstrap"; mark "START payload-missing"; return 30
+    fi
     if ! layer_ok "$_layer"; then
         log "DSH 层未就绪（active=${_layer:-空}）：先 bootstrap"; mark "START payload-missing"; return 30
     fi
@@ -433,7 +670,19 @@ do_stop() {
         log "fault injected: stop 失败"; mark "STOP failed"; return 20
     fi
     if ! pid_alive; then
-        rm -f "$PID_FILE" 2>/dev/null || true
+        # 进程已经不在了（崩溃 / 被杀 / 重启后的残留）：挂载与运行态文件照样要清。
+        # 旧实现在这里直接回 10 —— 容器挂载会一直挂到下次 start，
+        # run/dsh.json 里的 token 也留在盘上。
+        _p=$(pid_of)
+        _rt=$(runtime_actual 2>/dev/null) || _rt=""
+        rm -f "$PID_FILE" "$PID_STAMP" "$RUN_DIR/dsh.json" 2>/dev/null || true
+        if [ -n "$_p" ] && [ -d "/proc/$_p" ]; then
+            # PID 被别的进程复用了：只清文件，不卸载挂载（容器若其实还在跑，卸载会把它挂空）
+            log "run/dsh.pid 指向的不是本壳起的进程（pid $_p）—— 只清运行态文件，不卸载挂载"
+        else
+            [ -n "$_rt" ] || _rt=$DSH_RUNTIME
+            [ "$_rt" = "real" ] && rt_mounts_down
+        fi
         log "already stopped"; mark "STOP already-stopped"; return 10
     fi
     runtime_stop || { log "stop 失败：仍有活跃实例"; mark "STOP failed"; return 20; }
@@ -445,10 +694,28 @@ runtime_actual() { # 实际运行态取自 run/dsh.json（没有文件 = 没在�
     json_field "$RUN_DIR/dsh.json" runtime 2>/dev/null
 }
 
+# runtime 行：配置值与 run/dsh.json 里的实际值都报；
+# dsh.json 在但进程没了 = 上次留下的旧记录，明说，不让它冒充现状
+print_runtime_line() {
+    _rt_act=$(runtime_actual 2>/dev/null) || _rt_act=""
+    if [ -z "$_rt_act" ]; then
+        printf 'runtime   : %s（未在运行）\n' "$DSH_RUNTIME"
+    elif pid_alive; then
+        printf 'runtime   : %s（run/dsh.json: %s）\n' "$DSH_RUNTIME" "$_rt_act"
+    else
+        printf 'runtime   : %s（未在运行；run/dsh.json: %s 是旧记录）\n' "$DSH_RUNTIME" "$_rt_act"
+    fi
+}
+
 do_status() {
     _layer=$(active_layer) || _layer=""
     if [ -z "$_layer" ]; then
-        _lstate="none"
+        # 指针文件在、但内容不是版本号：说清楚，别让它看起来像「从没装过」
+        if _raw=$(active_raw) && [ -n "$_raw" ]; then
+            _layer=$_raw; _lstate="invalid（不是版本号）"
+        else
+            _lstate="none"
+        fi
     elif layer_ok "$_layer"; then
         _lstate="ok"
     else
@@ -464,17 +731,19 @@ do_status() {
     printf 'manifest  : %s\n' "${MANIFEST_FILE:-missing}"
     printf 'version   : %s\n' "$(version_state)"
     printf 'dsh       : %s\n' "$_proc"
-    _rt_act=$(runtime_actual) || _rt_act=""
-    if [ -n "$_rt_act" ]; then
-        printf 'runtime   : %s（run/dsh.json: %s）\n' "$DSH_RUNTIME" "$_rt_act"
-    else
-        printf 'runtime   : %s（未在运行）\n' "$DSH_RUNTIME"
-    fi
+    print_runtime_line
     if [ -f "$RUN_DIR/layers-rw" ]; then
         printf 'layers    : rw（只读挂载失败：版本层完整性保护缺失，见 ADR-009/ADR-029）\n'
     fi
+    if _fsum=$(rt_foreign_summary "$(rt_container_rootfs)"); then
+        printf 'mounts    : ⚠️ rootfs 下有 %s 壳没登记的挂载（容器里能碰到，见 diag E-L1C-MNT-002）\n' "$_fsum"
+    fi
     if [ -f "$RUN_DIR/dsh.json" ]; then
-        printf 'port      : %s\n' "$(json_num "$RUN_DIR/dsh.json" port)"
+        if pid_alive; then
+            printf 'port      : %s\n' "$(json_num "$RUN_DIR/dsh.json" port)"
+        else
+            printf 'port      : -（run/dsh.json 是旧记录：进程没在跑）\n'
+        fi
     fi
     printf 'bootstrap : %s\n' "$(boot_state)"
     printf 'mode      : local\n'
@@ -493,28 +762,113 @@ promote_layer() { # $1=staging $2=target
     return 0
 }
 
-install_node_layer() {
+install_node_layer() { # $1=tarball $2=版本 $3=sha256（写进 .layer，下次自举靠它对账）
     _sn="$BASE_DIR/.staging-node"
     rm -rf "$_sn" 2>/dev/null || true
     mkdir -p "$_sn" 2>/dev/null || true
     tar -xzf "$1" -C "$_sn" 2>/dev/null || return 1
-    printf '{"layer":"node","version":"%s"}\n' "$2" >"$_sn/.layer" 2>/dev/null || true
+    printf '{"layer":"node","version":"%s","sha256":"%s"}\n' "$2" "${3-}" >"$_sn/.layer" 2>/dev/null || true
     promote_layer "$_sn" "$NODE_DIR"
+}
+
+# 校验链①：旁挂清单必须存在、schema/layer 要认得、sha256 要对得上。
+# 缺清单就等于不校验 —— 不放行（原来没有清单时直接跳过校验）。
+verify_sidecar() { # $1=kind(node|dsh) $2=tarball $3=实际 sha256 -> 0 通过 / 1 失败
+    _vk=$1; _vt=$2; _vs=$3
+    _vj="$INBOX_DIR/$_vk.json"
+    if [ ! -f "$_vj" ]; then
+        boot_write failed verifying 40 "manifest-missing" ""
+        log "$_vk 层缺旁挂清单 $_vj —— 没有它就无从校验，不放行"
+        return 1
+    fi
+    _vschema=$(json_num "$_vj" schema)
+    _vlayer=$(json_field "$_vj" layer)
+    if [ "$_vschema" != "1" ] || [ "$_vlayer" != "$_vk" ]; then
+        boot_write failed verifying 40 "manifest-invalid" ""
+        log "$_vk 层旁挂清单不认识：schema=${_vschema:-空} layer=${_vlayer:-空}（要 schema=1 layer=$_vk）"
+        return 1
+    fi
+    _vwant=$(json_field "$_vj" sha256)
+    if [ -z "$_vwant" ] || [ "$_vwant" != "$_vs" ]; then
+        boot_write failed verifying 40 "sha256-mismatch" ""
+        log "$_vk 层校验失败：期望 ${_vwant:-空} 实得 ${_vs:-无}"
+        return 1
+    fi
+    return 0
+}
+
+# 校验链②：归档内 <kind>.meta.json 要与旁挂清单对得上（schema / layer / version|baked / pnpm）。
+# 只取 meta 这一个成员，不解整包。
+layer_meta_check() { # $1=kind $2=tarball $3=旁挂清单 -> 0 一致 / 1 不一致
+    _uk=$1; _ut=$2; _uj=$3
+    _us="$RUN_DIR/tmp/.meta-$_uk"
+    rm -rf "$_us" 2>/dev/null || true
+    mkdir -p "$_us" 2>/dev/null || true
+    _umn=$(tar -tzf "$_ut" 2>/dev/null | grep -E "(^|/)$_uk\.meta\.json\$" | head -n1)
+    if [ -z "$_umn" ] || ! tar -xzf "$_ut" -C "$_us" "$_umn" 2>/dev/null; then
+        log "$_uk 层归档里没有 $_uk.meta.json —— 无从与旁挂清单对账"
+        rm -rf "$_us" 2>/dev/null || true
+        return 1
+    fi
+    _um="$_us/$_umn"
+    if [ "$(json_num "$_um" schema)" != "1" ] || [ "$(json_field "$_um" layer)" != "$_uk" ]; then
+        log "$_uk 层归档内 meta 不认识：schema=$(json_num "$_um" schema) layer=$(json_field "$_um" layer)"
+        rm -rf "$_us" 2>/dev/null || true
+        return 1
+    fi
+    if [ "$_uk" = node ]; then
+        _ua="version=$(json_field "$_um" version) pnpm=$(json_field "$_um" pnpm)"
+        _ub="version=$(json_field "$_uj" version) pnpm=$(json_field "$_uj" pnpm)"
+    else
+        _ua="baked=$(json_field "$_um" baked)"
+        _ub="baked=$(json_field "$_uj" baked)"
+    fi
+    if [ "$_ua" != "$_ub" ]; then
+        log "$_uk 层归档内 meta 与旁挂清单不一致：归档 [$_ua] / 清单 [$_ub]"
+        rm -rf "$_us" 2>/dev/null || true
+        return 1
+    fi
+    rm -rf "$_us" 2>/dev/null || true
+    return 0
+}
+
+# 旧层清理（审计 #21）：每换一次层，promote_layer 就留一份 <层>.old，base/ 下还会多一棵不再被引用的
+# dsh-<旧版本> —— 手机上几轮升级就能把磁盘吃满。只在换层**成功**后清，保留三样：
+#   active（刚装的）· manifest 的 baked（闸门回落的目标）· 换层前那一层（ADR-009 的回退目标）。
+# 此刻实例已按契约④停下，旧层上不会有挂载。
+prune_layers() { # $1=换层前的 active（可空）
+    _pl_cur=$(active_layer 2>/dev/null || true)
+    _pl_baked=""
+    [ -n "$MANIFEST_FILE" ] && _pl_baked=$(json_field "$MANIFEST_FILE" baked)
+    _pl_prev=${1:-}
+    for _pl_d in "$BASE_DIR"/dsh-* "$BASE_DIR"/*.old "$BASE_DIR"/.staging-*; do
+        [ -e "$_pl_d" ] || continue
+        _pl_n=${_pl_d##*/}
+        case $_pl_n in
+            "dsh-$_pl_cur"|"dsh-$_pl_baked"|"dsh-$_pl_prev") continue ;;
+        esac
+        rm -rf "$_pl_d" 2>/dev/null || true
+        log "清理旧层：$_pl_n"
+    done
+    return 0
 }
 
 do_bootstrap() {
     _offline=0
     for a in "$@"; do [ "$a" = "--offline" ] && _offline=1; done
 
-    if [ "$(boot_state)" = "ready" ]; then
-        log "bootstrap already ready"; mark "BOOTSTRAP already-ready"; return 10
-    fi
-
-    boot_write running downloading 0 "" ""
-
     _node_tar=$(first_match "$INBOX_DIR/node-*.tar.gz") || _node_tar=""
     _dsh_tar=$(first_match "$INBOX_DIR/dsh-*.tar.gz") || _dsh_tar=""
+    _ready=0
+    [ "$(boot_state)" = "ready" ] && _ready=1
+
     if [ -z "$_node_tar" ] || [ -z "$_dsh_tar" ]; then
+        if [ "$_ready" -eq 1 ]; then
+            # 装完就把 inbox 里的 tarball 删掉省空间是常见做法：已装层保留，不算缺件
+            log "inbox 里没有完整的 payload，已装层保留；要换层就把四个文件都放回 inbox"
+            mark "BOOTSTRAP already-ready"; return 10
+        fi
+        boot_write running downloading 0 "" ""
         if [ "$_offline" -eq 1 ]; then
             boot_write failed failed 0 "payload-missing" ""
             log "缺 payload 层（node 与 dsh 都要），且 --offline 禁止联网"
@@ -525,31 +879,68 @@ do_bootstrap() {
         mark "BOOTSTRAP payload-missing"; return 30
     fi
 
-    boot_write running verifying 40 "" ""
-    _want=$(json_field "$INBOX_DIR/node.json" sha256)
-    if [ -n "$_want" ]; then
-        _got=$(sha256sum "$_node_tar" 2>/dev/null | cut -d' ' -f1)
-        if [ "$_got" != "$_want" ]; then
-            boot_write failed verifying 40 "sha256-mismatch" ""
-            log "node 层校验失败：期望 $_want 实得 ${_got:-无}"; mark "BOOTSTRAP verify-failed"; return 30
-        fi
+    # 两层都在：先算哈希，与「已装的那两层」对账。相同 = 真的就绪（幂等，回 10）；不同 = 有新层要换。
+    # 旧实现只看 bootstrap.json 的 state，一旦 ready 就永远回 10 —— install 新层后再 bootstrap
+    # 永远是 no-op，升级路径不通（测试里靠手动删 bootstrap.json 绕过）。
+    _node_sha=$(sha256sum "$_node_tar" 2>/dev/null | cut -d' ' -f1)
+    _dsh_sha=$(sha256sum "$_dsh_tar" 2>/dev/null | cut -d' ' -f1)
+    _cur_node_sha=$(json_field "$NODE_DIR/.layer" sha256)
+    _cur_dsh_sha=$(json_field "$(dsh_dir_of "$(active_layer 2>/dev/null || true)")/.layer" sha256)
+    if [ "$_ready" -eq 1 ] && [ -n "$_node_sha" ] && [ "$_node_sha" = "$_cur_node_sha" ] \
+        && [ -n "$_dsh_sha" ] && [ "$_dsh_sha" = "$_cur_dsh_sha" ]; then
+        log "bootstrap already ready"; mark "BOOTSTRAP already-ready"; return 10
     fi
-    _want=$(json_field "$INBOX_DIR/dsh.json" sha256)
-    if [ -n "$_want" ]; then
-        _got=$(sha256sum "$_dsh_tar" 2>/dev/null | cut -d' ' -f1)
-        if [ "$_got" != "$_want" ]; then
-            boot_write failed verifying 40 "sha256-mismatch" ""
-            log "dsh 层校验失败：期望 $_want 实得 ${_got:-无}"; mark "BOOTSTRAP verify-failed"; return 30
-        fi
+    if [ "$_ready" -eq 1 ]; then
+        log "inbox 里的 payload 与已装层不同 → 重新自举"
     fi
 
+    boot_write running downloading 0 "" ""
+    boot_write running verifying 40 "" ""
+
+    # 校验链（payload.md §5）：① 旁挂清单 ② 归档内 meta 对账 —— 都过了才动已装层
+    verify_sidecar node "$_node_tar" "$_node_sha" || { mark "BOOTSTRAP verify-failed"; return 30; }
+    verify_sidecar dsh "$_dsh_tar" "$_dsh_sha" || { mark "BOOTSTRAP verify-failed"; return 30; }
+    layer_meta_check node "$_node_tar" "$INBOX_DIR/node.json" \
+        || { boot_write failed verifying 40 "meta-mismatch" ""; mark "BOOTSTRAP verify-failed"; return 30; }
+    layer_meta_check dsh "$_dsh_tar" "$INBOX_DIR/dsh.json" \
+        || { boot_write failed verifying 40 "meta-mismatch" ""; mark "BOOTSTRAP verify-failed"; return 30; }
+
+    # 版本号要拼进 base/dsh-<ver> 的路径（promote_layer 会在那里 mv / rm -rf），还要写进 .layer 与
+    # bootstrap.json 的 JSON —— 先校验，不合法就到此为止（审计 #16）。也不再从文件名猜、不再填 unknown：
+    # 旁挂清单里没有版本号，就是清单残缺。
     _ver=$(json_field "$INBOX_DIR/dsh.json" baked)
-    if [ -z "$_ver" ]; then
-        _ver=$(basename "$_dsh_tar" .tar.gz)
-        _ver=${_ver#dsh-}
-    fi
     _node_ver=$(json_field "$INBOX_DIR/node.json" version)
-    [ -n "$_node_ver" ] || _node_ver="unknown"
+    if ! ver_ok "$_ver"; then
+        boot_write failed verifying 40 "version-invalid" ""
+        log "dsh.json 的 baked 不是合法版本号（${_ver:-空}）—— 不拿它拼路径"
+        mark "BOOTSTRAP verify-failed"; return 30
+    fi
+    if ! ver_ok "$_node_ver"; then
+        boot_write failed verifying 40 "version-invalid" ""
+        log "node.json 的 version 不是合法版本号（${_node_ver:-空}）—— 不拿它拼路径"
+        mark "BOOTSTRAP verify-failed"; return 30
+    fi
+
+    # manifest.layers：模块包带的层哈希（guards.verify_layer_hashes）。带真值就必须对得上；
+    # REPLACE_ME（开发包）或压根没有这一项时跳过并明说 —— 发布模式的生成器不会让 REPLACE_ME 出模块包。
+    if [ -n "$MANIFEST_FILE" ] && [ "$(json_bool "$MANIFEST_FILE" verify_layer_hashes)" != "false" ]; then
+        _mnode=$(json_field "$MANIFEST_FILE" "base/node")
+        _mdsh=""
+        [ "$_ver" = "$(json_field "$MANIFEST_FILE" baked)" ] && _mdsh=$(json_field "$MANIFEST_FILE" "base/dsh-$_ver")
+        _mnode=${_mnode#sha256:}
+        _mdsh=${_mdsh#sha256:}
+        if [ -z "$_mnode" ] || [ -z "$_mdsh" ]; then
+            log "manifest.layers 里没有可对账的哈希（base/node=${_mnode:-无} · base/dsh-$_ver=${_mdsh:-无}）→ 跳过清单比对"
+        elif [ "$_mnode" = "REPLACE_ME" ] || [ "$_mdsh" = "REPLACE_ME" ]; then
+            log "manifest.layers 还是 REPLACE_ME（开发包）→ 跳过清单比对；发布前必须填真值"
+        elif [ "$_mnode" != "$_node_sha" ] || [ "$_mdsh" != "$_dsh_sha" ]; then
+            boot_write failed verifying 40 "sha256-mismatch" ""
+            log "层与 manifest.layers 不符：base/node 清单 $_mnode 实得 $_node_sha · base/dsh-$_ver 清单 $_mdsh 实得 $_dsh_sha"
+            mark "BOOTSTRAP verify-failed"; return 30
+        else
+            log "两层 sha256 与 manifest.layers 一致"
+        fi
+    fi
 
     # 契约④ 先停后换
     if pid_alive; then
@@ -565,11 +956,16 @@ do_bootstrap() {
     _cur_ver=$(json_field "$NODE_DIR/.layer" version)
     if node_ok && [ -n "$_cur_ver" ] && [ "$_cur_ver" = "$_node_ver" ]; then
         log "Node 层已是 $_cur_ver，复用（不重装）"
+        # 版本相同就复用；只把「这份 tarball 的哈希」补进 .layer，下次对账才对得上
+        printf '{"layer":"node","version":"%s","sha256":"%s"}\n' "$_cur_ver" "$_node_sha" >"$NODE_DIR/.layer" 2>/dev/null || true
     else
-        if ! install_node_layer "$_node_tar" "$_node_ver"; then
+        if ! install_node_layer "$_node_tar" "$_node_ver" "$_node_sha"; then
             boot_write failed unpacking 60 "switch-failed" ""; mark "BOOTSTRAP switch-failed"; return 40
         fi
     fi
+
+    # 换层前那一层：清理时要留着当回退目标
+    _prev_layer=$(active_layer 2>/dev/null || true)
 
     # --- DSH 层 ---
     boot_write running unpacking 80 "" "$_ver"
@@ -579,7 +975,7 @@ do_bootstrap() {
     if ! tar -xzf "$_dsh_tar" -C "$_sd" 2>/dev/null; then
         boot_write failed unpacking 80 "unpack-failed" ""; mark "BOOTSTRAP unpack-failed"; return 30
     fi
-    printf '{"layer":"dsh","version":"%s"}\n' "$_ver" >"$_sd/.layer" 2>/dev/null || true
+    printf '{"layer":"dsh","version":"%s","sha256":"%s"}\n' "$_ver" "$_dsh_sha" >"$_sd/.layer" 2>/dev/null || true
     if ! promote_layer "$_sd" "$(dsh_dir_of "$_ver")"; then
         boot_write failed unpacking 90 "switch-failed" ""; mark "BOOTSTRAP switch-failed"; return 40
     fi
@@ -589,6 +985,7 @@ do_bootstrap() {
     fi
 
     boot_write ready ready 100 "" "$_ver"
+    prune_layers "$_prev_layer"
     log "bootstrap 完成：node=$_node_ver dsh=$_ver"
     mark "BOOTSTRAP ok"; return 0
 }
@@ -598,17 +995,38 @@ do_install() {
     if [ -z "$_f" ] || [ ! -f "$_f" ]; then
         log "install: 文件不存在: ${_f:-<空>}"; mark "INSTALL bad-arg"; return 30
     fi
-    case $_f in
-        *node-*.tar.gz|*dsh-*.tar.gz|*.json) ;;
-        *) log "install: 只接受 node-*.tar.gz / dsh-*.tar.gz / *.json"; mark "INSTALL bad-arg"; return 30 ;;
+    # 只看**文件名**：拿整条路径去匹配，会把 /sdcard/node-stuff/dsh-0.3.0-rc.2.tar.gz 认成 node 层
+    #（然后顺手删掉 inbox 里的 node tarball）；任意 *.json 也会被收下（审计 #18）。
+    _b=$(basename "$_f")
+    case $_b in
+        node-*.tar.gz) _kind=node ;;
+        dsh-*.tar.gz)  _kind=dsh ;;
+        node.json|dsh.json) _kind=json ;;
+        *) log "install: 只接受 node-*.tar.gz / dsh-*.tar.gz / node.json / dsh.json（看的是文件名：$_b）"; mark "INSTALL bad-arg"; return 30 ;;
     esac
-    # inbox 只保留"下一份待装"的同类产物：否则 bootstrap 会挑到旧的那个
-    case $_f in
-        *node-*.tar.gz) rm -f "$INBOX_DIR"/node-*.tar.gz 2>/dev/null || true ;;
-        *dsh-*.tar.gz)  rm -f "$INBOX_DIR"/dsh-*.tar.gz 2>/dev/null || true ;;
+    # 先拷到临时名，成功了才轮换：cp 失败（空间不够 / 源文件读不了）时 inbox 里的旧件原封不动。
+    # 旧实现先 rm 旧 tarball 再 cp，cp 一失败 inbox 就空了。代价是峰值空间 = 旧 + 新。
+    rm -f "$INBOX_DIR"/.incoming-* 2>/dev/null || true      # 上次被打断留下的半截文件
+    _tmp="$INBOX_DIR/.incoming-$_b.$$"
+    if [ "$DSH_FAULT" = "copy" ]; then
+        log "fault injected: 拷贝失败（$_b）"; mark "INSTALL copy-failed"; return 30
+    fi
+    if ! cp "$_f" "$_tmp" 2>/dev/null; then
+        rm -f "$_tmp" 2>/dev/null || true
+        log "install: 拷贝失败（$_b）—— inbox 保持原样（先看看空间）"; mark "INSTALL copy-failed"; return 30
+    fi
+    # inbox 只保留"下一份待装"的同类产物：否则 bootstrap 会挑到旧的那个。
+    # 同名的不用先删（mv 直接原子替换）；不同名的先删旧的再落位 —— 宁可在这一瞬间没有 tarball，
+    # 也不要让并发的 bootstrap 挑到旧版本。
+    case $_kind in
+        node) for _old in "$INBOX_DIR"/node-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
+        dsh)  for _old in "$INBOX_DIR"/dsh-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
     esac
-    cp "$_f" "$INBOX_DIR/" || { mark "INSTALL copy-failed"; return 30; }
-    log "installed: $(basename "$_f") -> inbox"; mark "INSTALL ok"; return 0
+    if ! mv -f "$_tmp" "$INBOX_DIR/$_b" 2>/dev/null; then
+        rm -f "$_tmp" 2>/dev/null || true
+        log "install: 落位失败（$_b）"; mark "INSTALL copy-failed"; return 30
+    fi
+    log "installed: $_b -> inbox"; mark "INSTALL ok"; return 0
 }
 
 do_logs() {
@@ -648,13 +1066,13 @@ do_diag() {
         [ -f "$_cand" ] && { _lib=$_cand; break; }
     done
     if [ -z "$_lib" ]; then
-        log "diag: 找不到 lib/errors.sh（模块装坏了？）"
+        say "diag: 找不到 lib/errors.sh（模块装坏了？）"
         mark "DIAG no-table"
         return 2
     fi
     . "$_lib"
     if ! command -v emit_errors >/dev/null 2>&1; then
-        log "diag: lib/errors.sh 是旧格式（没有 emit_errors）——重新生成"
+        say "diag: lib/errors.sh 是旧格式（没有 emit_errors）——重新生成"
         mark "DIAG no-table"
         return 2
     fi
@@ -664,12 +1082,7 @@ do_diag() {
     echo "== 被测对象 =="
     printf 'root      : %s\n' "$DSH_ROOT"
     printf 'rootfs    : %s\n' "$_rf"
-    _rt_act=$(runtime_actual) || _rt_act=""
-    if [ -n "$_rt_act" ]; then
-        printf 'runtime   : %s（run/dsh.json: %s）\n' "$DSH_RUNTIME" "$_rt_act"
-    else
-        printf 'runtime   : %s（未在运行）\n' "$DSH_RUNTIME"
-    fi
+    print_runtime_line
     echo
     echo "== 证据 =="
 
@@ -688,8 +1101,11 @@ do_diag() {
         printf 'payload   : ✓ node + layer %s\n' "$_al"
     fi
 
-    if [ -d "$_rf" ]; then
-        # 2) /dev 可信  → E-L1C-DEV-001
+    if [ ! -d "$_rf" ]; then
+        diag_add E-L1C-DEV-001
+        printf 'dev/null  : ✗ rootfs 不存在（%s）\n' "$_rf"
+    elif pid_alive; then
+        # 2) /dev 可信  → E-L1C-DEV-001（只在容器跑着时判，见下面的 else）
         if [ -c "$_rf/dev/null" ]; then
             printf 'dev/null  : ✓ 字符设备\n'
         elif [ ! -e "$_rf/dev/null" ]; then
@@ -703,7 +1119,7 @@ do_diag() {
         fi
 
         # 3) devpts  → E-L1C-PTY-001
-        if grep -q " $_rf/dev/pts " /proc/mounts 2>/dev/null; then
+        if grep -q " $_rf/dev/pts " "$MOUNTS_FILE" 2>/dev/null; then
             printf 'devpts    : ✓ 已挂载\n'
         elif [ -d "$_rf/dev/pts" ] && [ -c "$_rf/dev/ptmx" ]; then
             printf 'devpts    : - 目录与 ptmx 都在，但未见挂载（容器没起时正常）\n'
@@ -712,8 +1128,16 @@ do_diag() {
             printf 'devpts    : ✗ 缺 /dev/pts 或 /dev/ptmx（PTY 会报 out of pty devices）\n'
         fi
 
-        # 4) 层只读  → E-L1C-MNT-001
-        if grep -q " $_rf$RT_DSH " /proc/mounts 2>/dev/null; then
+    else
+        # 停机：/dev 与 devpts 都是 rt_mounts_up 每次启动重建的（tmpfs + mknod + devpts），
+        # 磁盘上看到的是 tarball 自带的普通文件，不代表运行时的状态 —— 这时判故障是误报（审计 #15）。
+        printf 'dev/null  : - 容器没起（/dev 每次启动重建，停机时不判）\n'
+        printf 'devpts    : - 容器没起（devpts 每次启动挂载，停机时不判）\n'
+    fi
+
+    if [ -d "$_rf" ]; then
+        # 4) 层只读  → E-L1C-MNT-001（宿主侧的挂载事实，停机时也成立）
+        if grep -q " $_rf$RT_DSH " "$MOUNTS_FILE" 2>/dev/null; then
             if rt_is_ro "$_rf$RT_DSH"; then
                 printf 'layers    : ✓ current 是 ro\n'
             else
@@ -723,9 +1147,14 @@ do_diag() {
         else
             printf 'layers    : - current 未挂载（容器没起时正常）\n'
         fi
+    fi
+
+    # 4b) 壳没登记的挂载 → E-L1C-MNT-002
+    if _fsum=$(rt_foreign_summary "$_rf"); then
+        diag_add E-L1C-MNT-002
+        printf 'mounts    : ✗ rootfs 下有 %s 壳没登记的挂载\n' "$_fsum"
     else
-        diag_add E-L1C-DEV-001
-        printf 'dev/null  : ✗ rootfs 不存在（%s）\n' "$_rf"
+        printf 'mounts    : ✓ 没有壳没登记的挂载\n'
     fi
 
     # 5) 版本闸门  → E-L3S-VER-001
@@ -738,11 +1167,16 @@ do_diag() {
     # 6) 端口 / 运行态  → E-L2D-PORT-001
     if [ -f "$RUN_DIR/dsh.json" ]; then
         _pt=$(json_num "$RUN_DIR/dsh.json" port)
-        if [ -n "$_pt" ]; then
-            printf 'port      : ✓ %s\n' "$_pt"
-        else
+        if ! pid_alive; then
+            # 容器崩了 / 被杀了：dsh.json 是上次留下的，端口上什么都没有。
+            # 旧实现只看「能不能读出数字」→ 死掉的容器照样全绿。
+            diag_add E-L2D-PORT-001
+            printf 'port      : ✗ run/dsh.json 在（port %s）但进程没了 —— 是上次运行留下的旧记录\n' "${_pt:-?}"
+        elif [ -z "$_pt" ]; then
             diag_add E-L2D-PORT-001
             printf 'port      : ✗ run/dsh.json 里没有 port\n'
+        else
+            printf 'port      : ✓ %s\n' "$_pt"
         fi
     elif pid_alive; then
         diag_add E-L2D-PORT-001
@@ -793,7 +1227,8 @@ main() {
     [ "$#" -gt 0 ] && shift
     case $_verb in
         boot)
-            if [ "$(boot_state)" = "ready" ]; then do_start; return $?; fi
+            # 开机也走一遍对账：inbox 里要是有新层（install 之后重启），顺手换掉；
+            # 没有新层 / inbox 已清空时 do_bootstrap 回 10，不解包
             do_bootstrap "$@"; _rc=$?
             [ "$_rc" -eq 0 ] || [ "$_rc" -eq 10 ] || return "$_rc"
             do_start; return $?

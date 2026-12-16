@@ -105,6 +105,8 @@ def render(spec):
     lines.append("3. 若同时命中多条，查下面的[组合签名](#组合签名)，它给的是**一个**结论而不是一堆猜测。")
     lines.append("4. 现场判断用 `dsh-ctl diag`（等价 `sh service.sh diag`）—— 它替你跑下面这些探针、"
                  "按签名给结论，退出码 0=没发现已知问题 / 1=命中已知问题。")
+    lines.append("5. 探针默认在**宿主**上以 root 跑：容器里的 `/proc/mounts` 与 `/data` 和宿主不是一回事"
+                 "（例如 `grep ' /data ' /proc/mounts` 在容器里永远不成立），在容器里跑出来的结果不作数。")
     lines.append("")
     lines.append("## 退出码 ↔ 错误")
     lines.append("")
@@ -162,6 +164,12 @@ def render(spec):
     return "\n".join(lines)
 
 
+def sh_dq(s):
+    """一行内容 -> 安全的双引号 shell 字符串（转义 \\ " $ `）。"""
+    return ('"' + s.replace("\\", "\\\\").replace('"', '\\"')
+            .replace("$", "\\$").replace("`", "\\`") + '"')
+
+
 def render_sh(spec):
     """把真源烘成设备侧可读的 shell 表（mksh 没有数组，也没有 jq/python）。"""
     lines = []
@@ -175,25 +183,29 @@ def render_sh(spec):
     lines.append("# 注意：")
     lines.append("#   ① probe 故意排在最后一列 —— 它含 '|'（shell 管道），"
                  "read 会把余下字段连同分隔符一起给它；")
-    lines.append("#   ② 表格用**带引号的 heredoc**（<<'EOT'）而不是单引号大字符串 ——"
-                 " 探针里有 '（grep ' /data '），")
-    lines.append("#      单引号会被提前闭合，后面的 | 和 < 就被当成管道/重定向执行了（首版踩过）。")
+    lines.append("#   ② 不用 heredoc：mksh 的 heredoc 要在 TMPDIR 里建临时文件，建不出来就整段**静默变空**")
+    lines.append("#      （diag 的命中区空着、结论却照常打印 —— 比报错更坏）。每行一个双引号字符串，")
+    lines.append("#      生成器已转义 \\ \" $ `；也不用单引号大字符串：探针里有 '（grep ' /data '），单引号会被提前闭合。")
+    lines.append("#   ③ 探针都在**宿主**上以 root 跑：容器里的 /proc/mounts 与 /data 和宿主不是一回事，")
+    lines.append("#      在容器里跑出来的结果不作数。")
     lines.append("emit_errors() {")
-    lines.append("    cat <<'EOT'")
+    lines.append("    printf '%s\\n' \\")
+    rows = []
     for e in sorted(spec["errors"], key=lambda x: x["code"]):
         row = [e["code"], e["layer"], e.get("status", "?"), e["title"],
                e["expect"], e["fix"], e["probe"]]
-        lines.append("|".join(row))
-    lines.append("EOT")
+        rows.append(sh_dq("|".join(row)))
+    lines.append("        " + " \\\n        ".join(rows))
     lines.append("}")
     lines.append("")
     lines.append("# 字段: id|when(空格分隔的 code)|verdict|next")
     lines.append("emit_signatures() {")
-    lines.append("    cat <<'EOT'")
+    lines.append("    printf '%s\\n' \\")
+    rows = []
     for sig in spec.get("signatures", []):
         row = [sig["id"], " ".join(sig["when"]), sig["verdict"], sig.get("next", "—")]
-        lines.append("|".join(row))
-    lines.append("EOT")
+        rows.append(sh_dq("|".join(row)))
+    lines.append("        " + " \\\n        ".join(rows))
     lines.append("}")
     lines.append("")
     return "\n".join(lines)

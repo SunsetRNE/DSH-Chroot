@@ -2,6 +2,98 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.22.3（未发布）
+
+- **`run/bootstrap.json` 显式 600** —— 开机钩子跑在 umask 0 下，真机实测 `bootstrap.json` 落成 666（任何能进 `run/` 的进程都能改它报的状态）。`boot_write` 改为 umask 077 写入再 `chmod 600`，和 `run/dsh.json`（含 token，显式 600）一个规矩；上一版留下的 666 旧文件再写一次即收紧。契约测试 6.6（3 条）
+
+## v1.0.21.3（未发布）
+
+- **换层成功后清理旧层，磁盘不再只增（审计 #21）** —— `promote_layer` 每次换层留一份 `<层>.old`，`base/` 下还会多一棵不再被引用的 `dsh-<旧版本>`，失败的自举还会留下 `.staging-*`；三者从不清理，几轮升级就能把手机存储吃满。现在换层成功后清掉这三类，保留 active、manifest 的 baked 与换层前那一层（ADR-009 的回退目标仍然可用）。契约测试 11c。
+- 工具与文档（不进模块包，版本号不动）：**数字与样例漂移、CI 的 `--check` 空转（审计 #13）** —— 新增 `gen-version.py --check-examples`：它一上来就抓到 `baseline/manifest.example.json` 的 `baked` / `baked_seq` / `floor` 还停在 0.2.1-rc.4 / 2（抬基线时漏同步），已更正；`test-versioning.py` 加 5 条断言（20 → 25）。`gate.yml` 用上这一步，并去掉夹在「打包」与「自测」之间的 `build-module.py --check`（它比的是上一步刚写下的 zip）。文档里漂掉的数字按实测改齐：壳契约 49 → 114 条、diag 判读 14 → 25 条、打包自测 24/20 → 23 条、`RT_READY_TIMEOUT` 60 s → 45 s、错误 11 条 → 12 条、`verify-runtime.sh` 18 → 17 条、向量 95/76 → 98、决策 26 → 30 条。
+
+## v1.0.20.3（未发布）
+
+- **探针只在宿主路径下成立——写进表头与文档（审计 #20）** —— `lib/errors.sh` 第一行的探针 `grep ' /data ' /proc/mounts` 只在宿主上成立：容器里的 `/proc/mounts` 与 `/data` 和宿主不是一回事。ADR-030 决定 A 写「六字段」却列了八个。现在 `docs/errors.md` 的「怎么用」加第 5 条、`lib/errors.sh` 头注加 ③，ADR-030 改成「八字段」。
+
+## v1.0.19.3（未发布）
+
+- **`install` 只看文件名；先拷后轮换，拷失败 inbox 不动（审计 #18）** —— `do_install` 拿整条路径去匹配 `node-*.tar.gz` / `dsh-*.tar.gz`：`/sdcard/node-stuff/dsh-0.3.0-rc.2.tar.gz` 会被认成 node 层并顺手删掉 inbox 里的 node tarball，任意 `*.json` 都收；而且先 `rm` 旧 tarball 再 `cp`，`cp` 一失败（空间不够）inbox 就空了。现在只匹配文件名（`node-*.tar.gz` / `dsh-*.tar.gz` / `node.json` / `dsh.json`），先 `cp` 到 `.incoming-<名>.<pid>`、成功后才删旧件并 `mv` 落位（同名直接原子替换），失败时 inbox 原封不动并提示看空间（代价：峰值空间 = 旧 + 新）。契约测试 2.1。
+
+## v1.0.18.3（未发布）
+
+- **manifest 的死配置：`node_floor` 与 `runtime` 三个标量接上，其余明说未接线（审计 #17）** —— `runtime` / `access` / `files` / `guards` / `node_floor` / `pnpm_floor` 原来没人读，模板还写着「容器内的用户不能改（改了也会被启动校验发现并回落基线）」，而壳从不校验 manifest 有没有被改过。现在起容器前核对 Node 层版本，低于 `node_floor`（或读不出、或 `node_floor` 本身不合法）就 exit 50，status 报 `deny (node-below-floor)`；`runtime.dsh_cmd` / `web_profile` / `port` 真读（不合法退回 `dsh` / `web` / `0`），启动命令行与容器内 `dsh --version` 跟着走。模板加 `_unwired` 清单（`extra_args` / `trusted_hosts` / `host` / `access.*` / `files.*` / `guards` 其余三项），删掉 `pnpm_floor`，改掉那句不实的防篡改说明。契约测试 10.7 / 11a。
+
+## v1.0.17.3（未发布）
+
+- **版本号进路径、进 JSON 之前先校验（审计 #16）** —— `_ver` / `_node_ver` 原来不做 semver 校验就拼进 `base/dsh-<ver>`，而 `promote_layer` 在那里 `mv` / `rm -rf`：`dsh.json` 里写 `baked = "0.2.0-rc.2/../../.."`、旧层又在的话，会把 `base/dsh-0.2.0-rc.2` 整个 `mv` 到 DSH_ROOT 外面去；active 指针同理，原样拼进 bind 挂载的路径。现在 `ver_ok` 先校验（库在就 `semver_check`，不在也挡掉路径分隔符与空白），bootstrap 里 `dsh.json` 的 `baked`、`node.json` 的 `version` 不合法就 exit 30（不再从文件名猜、不再填 `unknown`），`active_layer` 校验指针内容，status 报 `invalid（不是版本号）`。写 JSON 的各入口现在只会拿到校验过的版本号、限定字符集的 token 与数字端口。契约测试 2.3 / 2.4。
+
+## v1.0.16.3（未发布）
+
+- **diag 的 `/dev` 与 devpts 两项证据只在容器跑着时判（审计 #15）** —— `/dev` 是 `rt_mounts_up` 每次启动用 tmpfs + mknod 重建的，停机时磁盘上看到的是 tarball 自带的普通文件。diag 不区分运行态，把停机 + android-bind 关掉的手机报成 E-L1C-DEV-001，还凑出 SIG-NOT-ROOTFS。现在 `pid_alive` 才判这两项，停机时显示「- 容器没起」，不算命中；rootfs 不存在仍然报，层只读那项是宿主侧事实照旧。契约测试：3 / 3b 先起假实例再判，新增 3e「停机 + `/dev/null` 是普通文件 → 全绿」。
+
+## v1.0.15.3（未发布）
+
+- **启动失败不再泄漏后台 reader（审计 #14）** —— `rt_real_start` 起的后台 reader 在两条失败路径上会永远卡住：没有写端时卡在 `open(fifo)`；主壳等超时后没人读 `.boot.res`，它卡在写结果 fifo 上。`rm -f` 两个 fifo 都不解阻塞，于是每次启动超时都留下一个孤儿 `sh`。现在记下 reader 的 pid，`rt_fail` 先收掉它再清 fifo。契约测试 11b：两种阻塞都被收掉，正常路径写端关闭后 reader 自己退出。
+
+## v1.0.14.3（未发布）
+
+- **alpha「安全模式」不再只是日志：非 rc 预发布默认拒绝启动（审计 #12）** —— ADR-023 要求 alpha / 非 rc 预发布强制禁用全部第三方插件，而安全模式没有实现，壳原来只打一行日志就照常启动。现在 `safe_mode=1` 时 exit 50，日志写明原因与放行方式；显式放行（`DSH_ALLOW_ALPHA=1` 或 `state/allow-alpha`）才起，且日志与 `status` 都明说没有进安全模式。库这一层同时补了一个洞：通道判据原来只在 `installed > baked` 时才看，`floor < installed < baked` 的 alpha（如 `0.2.1-alpha.5` 配 baked `0.2.1-rc.2`）拿到 `safe_mode=0`；三份实现统一改成任何非 rc 预发布都 `safe_mode=1`（向量 19 → 22）。
+
+## v1.0.13.3（未发布）
+
+- **diag 的「只读」现在是真的（审计 #11）** —— 原来在什么都没装的机器上跑一次 `diag`，`service.sh` 开头的 `mkdir -p` 会把 `state/ base/ inbox/ run/ log/` 全建出来，`dsh-ctl` 还会建 `run/ log/` 并往 `log/ctl.log` 写一条审计，`diag` 缺表时再往 `service.log` 追加一行。现在只读动词（`status` / `diag` / `logs` / `help`）与未知动词一个目录都不建；`dsh-ctl diag` 不建目录、不写审计、不搬 cgroup；`diag` 报错只打印不落盘。顺带修了设备 mksh 上的一个坑：mksh 的 heredoc 要在 `TMPDIR` 里建临时文件，建不出来整段静默变空（`diag` 命中区空着、结论照常打印）—— `lib/errors.sh` 改由生成器输出成不依赖临时文件的形式，只读动词也只在 `run/tmp` 现成时才导出 `TMPDIR`。契约测试：只读一条改成「首跑前后比内容指纹」+「DSH_ROOT 不存在时跑完不许建出目录」，另加「TMPDIR 不可用时命中区照样打得出来」。
+
+## v1.0.12.3（未发布）
+
+- **「五道校验链」补齐：此前只实存 2.5 道（审计 #8）** —— ① 旁挂清单改为**强制**（缺 `node.json` / `dsh.json` 直接 exit 30，不再「没有清单就完全不校验」），并核对 `schema` / `layer`；② 新增归档内 `<kind>.meta.json` 与旁挂清单对账（`layer` / `version|baked` / `pnpm`）；`manifest.layers` 的比对也接上了（`guards.verify_layer_hashes`，`REPLACE_ME` 的开发包跳过并明说）；⑤ `start` 起 dsh 之前先在容器里跑一次 `dsh --version`，与层的版本不符就 exit 60。
+- 工具（不进模块包，版本号不动）：sdk 探针的「shutdown 干净退出」现在真的验（审计 #9）—— 原来收到 `shutdown` 的应答就判 OK、30 ms 后 SIGKILL 子进程，打印的 `exit=` 其实是 `null`；现在等进程自己退出且退出码 0 才算通过，成功路径不杀子进程。CI 契约新增「shutdown 后不退出」「非零退出」两种故障态：22 条（dash）/ 25 条（装了 mksh）。
+
+## v1.0.11.3（未发布）
+
+- **二次自举不再是 no-op：幂等靠对账（审计 #7）** —— `bootstrap` 原来只看 `run/bootstrap.json` 的 state，一旦 ready 就永远回 10：`install` 新层后再 `bootstrap` 什么都不做，而 `install` 已经把 inbox 里的旧 tarball 删了（测试里靠手动删 `bootstrap.json` 绕过）。现在两层都在时先算哈希，与已装层 `.layer` 里记的 sha256 对账：相同才回 10，不同就重新自举。inbox 已清空 / 不完整时保留已装层回 10；开机 `boot` 也走一遍对账。
+
+## v1.0.10.3（未发布）
+
+- **`rt_is_ro` 改读 `/proc/mounts` 的最后一行（审计 #6）** —— `remount,ro,bind` 常在旧的 rw bind 之上再叠一层 ro，旧行在前、新行在后；原来取第一行，读到的是已经不再生效的 rw。`verify-runtime.sh` 同步。**待真机复核**：跑 `grep ' /opt/dsh/current ' /proc/mounts` 看是不是两行 —— 若是，ADR-029 里「toybox 只读 bind 静默失败」的结论需要重新验证。
+
+## v1.0.9.3（未发布）
+
+- **壳开始核查「容器里实际挂了什么」（审计 #5）** —— ADR-029 写的「最小挂载集 6 条」只是**壳自己挂的**条数：chroot-distro 的 `android-bind` 默认 enable，会把 `/data`、`/system`、`/sdcard` 等整个 Android 根 bind 进 rootfs 且用完不卸载，壳从不检查也不关，ADR-019 决定 D 与 ADR-009 的约束因此在真机上落空。现在 `start` 会记一条日志，`status` 多一行 `mounts`，`diag` 新增证据与错误码 `E-L1C-MNT-002`（壳自己的 6 条不算）。**只报不卸** —— 暴露面仍按 threat-model §6.2「存在」记账。
+
+## v1.0.8.3（未发布）
+
+- **`diag` / `status` 不再把死掉的容器报成正常（审计 #4）** —— 端口那项证据原来只看 `run/dsh.json` 里能不能读出数字，不看进程在不在：容器崩了、被杀了，diag 照样 `port: ✓`、rc=0，`status` 也照报旧端口。现在进程没了就命中 `E-L2D-PORT-001` 并明说「是上次运行留下的旧记录」；`status` 的 runtime / port 两行同样区分「在跑」与「旧记录」。
+
+## v1.0.7.3（未发布）
+
+- **进程自己没了之后，`stop` 照样清干净（审计 #3）** —— 旧实现在 `pid_alive` 为假时直接回 10：容器挂载一直挂到下次 `start`，`run/dsh.json`（含 token）也留在盘上；`uninstall.sh` 走同一条路，卸载后挂载残留。现在先读出运行态、清 `dsh.json` 与 pid 文件，再按实际运行时卸载；PID 被别的进程复用时只清文件、不卸载。
+
+## v1.0.6.3（未发布）
+
+- **PID 文件验身份：不再误判「已在跑」，也不再杀错进程（审计 #2）** —— `run/dsh.pid` 旁多落一份进程启动时刻（`dsh.pid.stamp`），`start` / `stop` / 失败回收都先核对它再动作。此前只做 `kill -0`：PID 被别的进程复用后，`start` 回 10「already running」（DSH 永不启动），`stop` 以 root 杀掉一个无关的进程组。旧版本起的实例没有 stamp，退回按 cmdline 认。
+
+## v1.0.5.3（未发布）
+
+- **开机路径默认走 real 运行时（审计 #1）** —— `DSH_RUNTIME` 默认值由 `fake` 改成 `real`。此前开机钩子不传这个变量，开机后起的是测试缝里的 `sleep 600`，`status` 却报 running、`diag` 回 rc=0，README 写的「随开机自启」并不成立。现在不传 = 真容器；`fake` 只在测试里显式给，拼错的值直接报错不猜。
+
+## v1.0.4.3（未发布）
+
+- **基线抬升：DSH `0.2.1-rc.4` → `0.3.0-rc.2`，Node `24.21.0` → `26.15.0`，floor 跟 baked（2026-12-16）** —— 台账 `seq=3`，`version` 第 4 位随之 +1，`versionCode` 6 → 7
+  - 候选来自 npm `next` 通道（`latest` = `next` = `0.3.0-rc.2`，2026-12-14 发布；ADR-022 只追 RC）
+  - tarball 取自 registry.npmjs.org：sha1 与 `dist.shasum`、sha512 与 `dist.integrity` 逐一对上；
+    sha256 `ea7632ce…bcf439`（5,854,603 B / 837 条目）；vendor 的 tarball 与解包包体已替换，`NOTICE` 同步
+  - **`0.3.0-rc.2` 的 `package.json` 带 `engines`：`node ^24.22.3 || >=26.13.1`**，旧 node 层 24.21.0 不满足
+    → 这次 **node 层必须与 dsh 层一起重烘**（上次只换 dsh 层）；`NODE_FLOOR` 24.0.0 → 26.13.1
+  - Node 取官方 `node-v26.15.0-linux-arm64.tar.xz`（sha256 `9e5b85bc…fd30af`，包内 npm 11.21.3）；pnpm 仍 11.28.5
+  - 依赖树（只解析 lockfile，没装包、没跑安装脚本）：685 → 738 个包；带安装脚本的包仍是
+    `dsh-subprocess-local` / `koffi` / `node-pty` / `protobufjs` 四个，`--allow-scripts` 清单不变
+  - 载体契约在源码层核对过：`dsh-web-app@0.3.0-rc.2` 仍有 `--port` / `--host` / `--no-open` / `--trusted-host`，
+    `dsh-sdk-app` 仍带 `sdk-runtime` 标识（**不等于真机复验**）
+  - **待办（需要烘焙容器 / 真机）**：① 用 Node 26.15.0 重烘 node 层与 dsh 层，把两层 sha256 填回 `manifest.layers`
+    （现在是 `REPLACE_ME`，发布模式的 `gen-version.py` 会 exit 2 —— 这是有意的 fail-closed）
+    ② 重做安装树基准（`npm shrinkwrap` + `tree.sha256` + 第二次独立安装对账），替换 vendor 里仍是 rc.4 的那份
+    ③ 真机复验：PTY 双通道 · sdk 握手 · `dsh web` 启动行 · `dsh-ctl diag`
+
 ## v1.0.4.2（未发布）
 
 - **payload 重烘 + 真值同步（2026-10-29）** —— 原来的两层 tarball 已不在盘上，`manifest.layers` 却钉着旧字节

@@ -13,25 +13,28 @@
 | `chroot-distro/module.prop` | 上游模块身份（版本 2.1.0+main.20251218） | 同上 |
 | `chroot-distro/LICENSE` | GPLv3 全文 | 同上 |
 | `chroot-distro/SOURCE.json` | 来源、版本、脚本 sha256、zip sha256 | — |
-| `dsh/dsh-0.2.0-rc.2.tgz` | npm 包原始 tarball（24 KB） | MIT |
-| `dsh/package/` | 解包后的 `@deepseek-ai/dsh` 本体（20 个文件） | MIT |
-| `dsh/npm-shrinkwrap.json` | 已验证安装树的依赖记录：538 个包的精确版本 + integrity（**不是** drop-in `npm ci`） | — |
-| `dsh/tree.sha256` | 组装后的 DSH 层逐文件清单（29,280 项：路径 / 权限 / sha256） | — |
-| `dsh/SOURCE.json` | registry / upstream tag / commit / 各文件哈希 | — |
+| `dsh/dsh-0.3.0-rc.2.tgz` | npm 包原始 tarball（5.85 MB） | MIT |
+| `dsh/package/` | 解包后的 `@deepseek-ai/dsh` 本体（837 个文件，其中 796 个在 `docs/`） | MIT |
+| `dsh/npm-shrinkwrap.json` | 已验证安装树的依赖记录：616 个包的精确版本 + integrity（**仍是 0.2.1-rc.4 的树**，待重做；不是 drop-in `npm ci`） | — |
+| `dsh/tree.sha256` | 组装后的 DSH 层逐文件清单（68,198 项：路径 / 权限 / sha256；**仍是 0.2.1-rc.4 的树**，待重做） | — |
+| `dsh/SOURCE.json` | registry / upstream tag / commit / 各文件哈希；`tree_baseline_version` 不等于 `version` = 安装树基准待重做 | — |
 
-## 为什么没有把 `node_modules`（513 MB）提交进来
+## 为什么没有把 `node_modules`（0.2.1-rc.4 的树 752 MB）提交进来
 
-GitHub 单文件上限 100 MB，513 MB 的树既不该进 git，也不该每次构建重新赌一遍上游。
+GitHub 单文件上限 100 MB，几百 MB 的树既不该进 git，也不该每次构建重新赌一遍上游。
 真正的基准线由三件东西组成：
 
-1. `dsh-0.2.0-rc.2.tgz` —— 根包的字节（24 KB）；
-2. `npm-shrinkwrap.json` —— 538 个依赖的**精确版本 + integrity**（从已验证的安装树
+1. `dsh-0.3.0-rc.2.tgz` —— 根包的字节（5.85 MB）；
+2. `npm-shrinkwrap.json` —— 616 个依赖的**精确版本 + integrity**（从已验证的安装树
    `npm shrinkwrap` 生成；它是记录，不是 drop-in `npm ci`）；
-3. `tree.sha256` —— 组装后的层逐文件哈希（29,280 项），任何“装出来不一样”都会被抓到。
+3. `tree.sha256` —— 组装后的层逐文件哈希（68,198 项），任何“装出来不一样”都会被抓到。
+
+> ⚠️ 2、3 两件目前仍是 **0.2.1-rc.4** 的安装树（见 `SOURCE.json` 的 `tree_baseline_version` /
+> `tree_pending`）。0.3.0-rc.2 的安装树要在烘焙容器里重做并整组替换，`vendor-check.py` 会对此打印提醒。
 
 重建方式是用**本仓库 node 层的 npm** 做一次全局安装（`npm install -g --prefix <stage>
---prefer-offline @deepseek-ai/dsh@0.2.0-rc.2`），然后跑 `vendor-check --stage`。两次独立
-安装的树哈希相同，才把该树当成基线。
+--allow-scripts=… @deepseek-ai/dsh@0.3.0-rc.2`，`--allow-scripts` 清单见 `SOURCE.json` 的 `install`），
+然后跑 `vendor-check --stage`。两次独立安装的树哈希相同，才把该树当成基线。
 
 大件（`dsh-<baked>.tar.gz` / `node-<ver>.tar.gz` / 将来的 rootfs 层）仍然走
 `build/` 与 Release，不进仓库；它们的 sha256 写在 `baseline/manifest.example.json`
