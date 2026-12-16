@@ -730,6 +730,37 @@ else
 fi
 
 echo
+echo "== 11e) 权限：umask 0（开机钩子 / root shell 的环境）下自举，基线不许别人写 =="
+# 真机 2026-12-16：base/node 与 base/dsh-<ver> 落成 777，active 与两份 .layer 落成 666 ——
+# 任何应用都能换掉层里的 bin/node、bin/dsh，而模块会以 root 运行它。
+T5=$(mktemp -d /tmp/dsh-perm.XXXXXX)
+PKG5=$(mktemp -d /tmp/dsh-pkg5.XXXXXX)
+make_layer node 24.19.0 "$PKG5"
+make_layer dsh 0.2.0-rc.2 "$PKG5"
+printf '{"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2"}\n' >"$T5/manifest.json"
+(
+    umask 000
+    export DSH_ROOT="$T5" DSH_RUNTIME=fake
+    for _f in node-24.19.0.tar.gz node.json dsh-0.2.0-rc.2.tar.gz dsh.json; do
+        sh "$SVC" install "$PKG5/$_f" >/dev/null 2>&1
+    done
+    sh "$SVC" bootstrap --offline >/dev/null 2>&1
+)
+_bad=""
+for _p in base:755 inbox:755 state:755 run:700 log:700 \
+    base/node:755 base/dsh-0.2.0-rc.2:755 base/node/.layer:644 base/dsh-0.2.0-rc.2/.layer:644 active:644; do
+    _want=${_p##*:}
+    _got=$(_mode_of "$T5/${_p%%:*}")
+    [ "$_got" = "$_want" ] || _bad="$_bad ${_p%%:*}=$_got(要 $_want)"
+done
+if [ -z "$_bad" ] && [ "$(cat "$T5/active" 2>/dev/null)" = "0.2.0-rc.2" ]; then
+    _ok "umask 0 下 10 个路径权限都对，active 指向没变"
+else
+    _no "umask 0 下的权限" "不对:$_bad；active=$(cat "$T5/active" 2>/dev/null)"
+fi
+rm -rf "$T5" "$PKG5" 2>/dev/null || true
+
+echo
 echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="
 # 按 customize.sh 的结果把壳落到 DSH_ROOT，再原样跑模块的开机钩子
 T2=$(mktemp -d /tmp/dsh-boot.XXXXXX)

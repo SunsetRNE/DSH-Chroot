@@ -58,6 +58,10 @@ DSH_FAULT=${DSH_FAULT:-}
 case ${1:-} in
     boot|start|stop|restart|bootstrap|install)
         mkdir -p "$STATE_DIR" "$BASE_DIR" "$INBOX_DIR" "$RUN_DIR" "$LOG_DIR" "$RUN_DIR/tmp" 2>/dev/null || true
+        # 开机钩子与 root shell 跑在 umask 0 下：这些目录若是壳自己建的，会落成 777，别人就能往
+        # base/ 里换层。显式钉住（与 customize.sh 一致：state/base/inbox 755，run/log 700）。
+        chmod 755 "$STATE_DIR" "$BASE_DIR" "$INBOX_DIR" 2>/dev/null || true
+        chmod 700 "$RUN_DIR" "$LOG_DIR" "$RUN_DIR/tmp" 2>/dev/null || true
         TMPDIR="$RUN_DIR/tmp"; HOME="$RUN_DIR"; export TMPDIR HOME ;;
     *)
         # TMPDIR 只在目录现成时才指向它：指着一个不存在的目录，
@@ -246,6 +250,7 @@ version_gate() {
             if [ "$SEMVER_CMP" -ge 0 ]; then
                 _vg_tmp="$ACTIVE_FILE.tmp"
                 if printf '%s\n' "$_vg_baked" >"$_vg_tmp" 2>/dev/null && mv "$_vg_tmp" "$ACTIVE_FILE" 2>/dev/null; then
+                    chmod 644 "$ACTIVE_FILE" 2>/dev/null || true
                     _layer=$_vg_baked
                     log "版本闸门：installed=$_vg_installed 低于 floor=$_vg_floor → 已回落 baked=$_vg_baked"
                     mark "START version-fallback"
@@ -762,6 +767,8 @@ promote_layer() { # $1=staging $2=target
     rm -rf "${_tgt}.old" 2>/dev/null || true
     if [ -d "$_tgt" ]; then mv "$_tgt" "${_tgt}.old" 2>/dev/null || return 1; fi
     mv "$_stage" "$_tgt" 2>/dev/null || return 1
+    # staging 是 umask 0 下 mkdir 的（777）：不钉住，层根目录谁都能写，bin/node、bin/dsh 就能被换掉
+    chmod 755 "$_tgt" 2>/dev/null || true
     return 0
 }
 
@@ -771,6 +778,7 @@ install_node_layer() { # $1=tarball $2=版本 $3=sha256（写进 .layer，下次
     mkdir -p "$_sn" 2>/dev/null || true
     tar -xzf "$1" -C "$_sn" 2>/dev/null || return 1
     printf '{"layer":"node","version":"%s","sha256":"%s"}\n' "$2" "${3-}" >"$_sn/.layer" 2>/dev/null || true
+    chmod 644 "$_sn/.layer" 2>/dev/null || true
     promote_layer "$_sn" "$NODE_DIR"
 }
 
@@ -961,6 +969,7 @@ do_bootstrap() {
         log "Node 层已是 $_cur_ver，复用（不重装）"
         # 版本相同就复用；只把「这份 tarball 的哈希」补进 .layer，下次对账才对得上
         printf '{"layer":"node","version":"%s","sha256":"%s"}\n' "$_cur_ver" "$_node_sha" >"$NODE_DIR/.layer" 2>/dev/null || true
+        chmod 644 "$NODE_DIR/.layer" 2>/dev/null || true
     else
         if ! install_node_layer "$_node_tar" "$_node_ver" "$_node_sha"; then
             boot_write failed unpacking 60 "switch-failed" ""; mark "BOOTSTRAP switch-failed"; return 40
@@ -979,6 +988,7 @@ do_bootstrap() {
         boot_write failed unpacking 80 "unpack-failed" ""; mark "BOOTSTRAP unpack-failed"; return 30
     fi
     printf '{"layer":"dsh","version":"%s","sha256":"%s"}\n' "$_ver" "$_dsh_sha" >"$_sd/.layer" 2>/dev/null || true
+    chmod 644 "$_sd/.layer" 2>/dev/null || true
     if ! promote_layer "$_sd" "$(dsh_dir_of "$_ver")"; then
         boot_write failed unpacking 90 "switch-failed" ""; mark "BOOTSTRAP switch-failed"; return 40
     fi
@@ -986,6 +996,7 @@ do_bootstrap() {
     if ! printf '%s\n' "$_ver" >"$ACTIVE_FILE" 2>/dev/null; then
         boot_write failed unpacking 90 "pointer-failed" ""; mark "BOOTSTRAP switch-failed"; return 40
     fi
+    chmod 644 "$ACTIVE_FILE" 2>/dev/null || true
 
     boot_write ready ready 100 "" "$_ver"
     prune_layers "$_prev_layer"

@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.25.3（未发布）
+
+- **基线不许别人写：层目录 / `.layer` / `active` 显式权限** —— 自举在 umask 0 下跑（开机钩子、root shell），staging 目录与直接重定向出来的文件落成 777 / 666。真机 2026-12-16 实测：`base/node` 与 `base/dsh-0.3.0-rc.2` 是 777，`active` 与两份 `.layer` 是 666 —— 任何应用都能换掉层里的 `bin/node`、`bin/dsh`，而模块会以 root 运行它。现在 `promote_layer` 后钉 755，两份 `.layer` 与 `active` 钉 644，壳自己建的 `state` / `base` / `inbox` 钉 755、`run` / `log` 钉 700（与 customize.sh 一致）。契约测试 11e：umask 0 下自举，10 个路径逐个对权限（119 → 120 条）。
+
 ## v1.0.24.3（未发布）
 
 - **启动成功时 `$(dsh-ctl start)` 永远等不到 EOF（审计 #14 的漏网）** —— 后台 fifo reader 活得和 dsh 一样久，而调用点上的 `</dev/null >/dev/null 2>&1` 只改 0–2 号 fd：mksh 为了事后还原，会把调用者原来的 stdout/stderr 另存在高位 fd，reader 就一直攥着 `$( )` 管道的写端。真机 2026-12-16 实测：`verify-runtime.sh` 的 `start` 捕获卡死，reader 的 fd 12/13 指向调用者的管道。现在 `rt_reader` 开头用 `exec` 切到 `/dev/null`，调用点不再带重定向。契约测试 11b 新增两条（长命写端 + 调用点不带重定向），壳契约 117 → 119 条。
