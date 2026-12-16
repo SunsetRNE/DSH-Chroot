@@ -8712,7 +8712,7 @@
       }
     },
     "node_modules/ws": {
-      "version": "8.23.2",
+      "version": "8.23.3",
       "license": "MIT",
       "engines": {
         "node": ">=10.0.0"

@@ -2,6 +2,12 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.27.3（未发布）
+
+- **node 层自带 `libatomic.so.1`，容器里不再缺库** —— Node 26 的官方 arm64 二进制依赖 `libatomic.so.1`，chroot-distro 的精简 rootfs 里没有。真机 2026-12-16 实测：自举通过、`status` 报 `ok (baked)`，可一启动就失败 —— 「容器内 dsh --version = 空」，`log/dsh.log` 里是 `node: error while loading shared libraries: libatomic.so.1`。当时只能在 rootfs 里 `apt-get install libatomic1` 临时绕过，而 rootfs 不归模块管、每换一次 rootfs 就再坏一次。现在 node 层的 `lib/` 带一份 `libatomic.so.1`（烘焙机 Ubuntu 24.04 的 `libatomic1` 14.2.0-4ubuntu2~24.04.2，原样，sha256 `624af9ad…`），壳进容器的两处（版本校验、正式启动）都带 `LD_LIBRARY_PATH=/opt/dsh/node/lib`。真机 rootfs 里预演过：把 rootfs 的 libatomic 藏起来、只给这一个路径，`node v26.15.0` 照常起。许可证 GPL-3.0-or-later + GCC Runtime Library Exception 3.1，已写进 `NOTICE`。
+  node 层因此重烘：`node-26.15.0.tar.gz` 68,687,808 字节，sha256 `a82dfb83…`（原 `ab5b8588…`，65.5 → 65.5 MiB）。契约测试 11g：两处 `env -i` 都带 `LD_LIBRARY_PATH`（127 → 128）。
+  重烘时 dsh 层的哈希也变了：`ws` 8.23.2 → 8.23.3（10:50Z 上游发布的补丁版，夹在两次烘焙之间）。树里只有这一个包的 4 个文件不同，48,482 项不变；`manifest.layers` 与 `vendor/dsh` 的安装树基准已按新产物回写（`dsh-0.3.0-rc.2.tar.gz` sha256 `69acec06…`，原 `2c32318d…`）。烘焙只钉死 dsh 自己的版本与 integrity，传递依赖每次现解析 —— 同一 `baked` 隔几小时重烘，dsh 层会跟着漂。
+
 ## v1.0.26.3（未发布）
 
 - **起容器时给容器一份解析器** —— rootfs 的 `/etc/resolv.conf` 常常是悬空符号链接（chroot-distro 的 rootfs 指向 `/run/systemd/resolve/stub-resolv.conf`，那个文件只在 chroot-distro 自己的挂载流程里存在），壳起容器时没人给解析器。真机 2026-12-16 实测：容器里 `lookup` 报 EAI_AGAIN、https `fetch failed`，DSH 访问不了任何模型 API。现在起容器时若 `/etc/resolv.conf` 不可用（悬空链接 / 不存在 / 空文件），就按 rootfs 里的实际目标补一份 nameserver（8.8.8.8 / 8.8.4.4，与 chroot-distro 写进 rootfs 的一致），停容器时撤掉自己建的；已有可用配置一律不动；链接目标带 `..` 的拒绝，不往 rootfs 外面写。契约测试 11f（7 条，120 → 127）。

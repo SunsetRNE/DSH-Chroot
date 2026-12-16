@@ -15,14 +15,14 @@
   "install": "npm install -g --prefix <stage> --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs @deepseek-ai/dsh@0.3.0-rc.2",
   "note": "Tarball 取自 registry.npmjs.org：sha1 与 dist.shasum、sha512 与 dist.integrity 逐一对账。node_modules 不入库，由 npm-shrinkwrap.json（精确版本 + integrity）与 tree.sha256（组装后的层逐文件哈希）钉住。",
   "lockfile": "npm-shrinkwrap.json",
-  "lockfile_sha256": "812eb0e4c71d18220f95fa61a8bb06f8aee30d57fa96bcaac06898031644e866",
+  "lockfile_sha256": "77e5e2094fcde22f016de4cc1e7259399f743ba6e1c06d9f0f24b77d7b7eeb07",
   "tree_manifest": "tree.sha256",
-  "tree_manifest_sha256": "5bfc53b7b668801a18140e50a573f1007d865dcc6e2381b31029273924de3c62",
+  "tree_manifest_sha256": "29077e5f1da4834f6fcbd187ff761a58d0dbc8524d654f1cdbed72cba87ed88c",
   "tree_baseline_version": "0.3.0-rc.2",
-  "tree_aggregate": "24a049d9402401b7442b561896b767b97c707155e0acf9f4c80723d23682635f",
+  "tree_aggregate": "16f98ab4d184f80026c1bd15c29243ba2d91ec4857e028cb4124b7fe00e9998d",
   "tree_entries": 48482,
   "node_modules_size": "835 MiB",
   "node": "26.15.0",
   "npm": "11.21.3",
-  "verified": "（0.3.0-rc.2）两次独立安装（npm 11.21.3 / Node 26.15.0）后按 payload 构建器的权限规则归一，树哈希相同（aggregate 24a049d9…，48,482 项）。⚠️ npm 11 默认拦装脚本：漏了 --allow-scripts 就会得到一棵「node-pty / koffi 的二进制缺失」的树，而树哈希照样「自洽」——所以这一行是复现的必需条件，不是可选优化。"
+  "verified": "（0.3.0-rc.2）两次独立安装（npm 11.21.3 / Node 26.15.0）后按 payload 构建器的权限规则归一，树哈希相同（aggregate 16f98ab4…，48,482 项）。⚠️ npm 11 默认拦装脚本：漏了 --allow-scripts 就会得到一棵「node-pty / koffi 的二进制缺失」的树，而树哈希照样「自洽」——所以这一行是复现的必需条件，不是可选优化。"
 }

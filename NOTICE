@@ -30,3 +30,23 @@ Tag:        dsh-v0.3.0-rc.2 (commit 3c8592f5417a5cb74e52832ac656260f3a3b58ee)
 
 The npm package is vendored with its dependency lockfile; node_modules is
 not committed (see vendor/README.md).
+
+libatomic.so.1 in the node payload layer — GPL-3.0-or-later with GCC Runtime Library Exception 3.1
+-------------------------------------------------------------------------------------------------
+Files:      lib/libatomic.so.1 and lib/libatomic.so.1.* inside the node-<ver>.tar.gz
+            payload layer (a build artifact of tools/bake.sh; not committed to this
+            repository)
+License:    GNU General Public License v3 (or, at your option, any later version)
+            with the GCC Runtime Library Exception, version 3.1. The exception
+            allows the library to be distributed alongside independently licensed
+            code compiled with GCC (here: the Node.js binary) without that code
+            becoming subject to the GPL.
+Source:     Unmodified copy of libatomic.so.1 from the Ubuntu 24.04 (noble) package
+            libatomic1 (built from GCC 14), taken from the arm64 bake runner.
+            Corresponding source: the GCC 14 source package
+            (https://gcc.gnu.org/ ; Ubuntu: `apt-get source gcc-14`).
+            The package version and the sha256 of the file are recorded in the
+            bake report of each run.
+Why:        Node.js 26 links against libatomic.so.1; the minimal chroot-distro
+            rootfs does not ship it. The module points LD_LIBRARY_PATH at the
+            node layer's lib/ when it enters the container.

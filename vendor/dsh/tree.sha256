@@ -6904,6 +6904,7 @@ F 644 0adc5ffa51ffa4c0ceed1f80efa8b188d10f58c7b9389a6d46bc861e6bff34e1 node_modu
 F 644 0ae0793180579216e9927db0f18a90074aaf8be2149947f449ec271afe47b7a6 node_modules/@deepseek-ai/dsh-llm-deepseek/src/transport.ts
 F 644 0ae16e490f192b8d683b7276e192c1e8cbe14b00b8d2fd3c5e540169def6fcbb node_modules/openai/lib/beta/agents/tool-dispatcher.js.map
 F 644 0ae299473018d8108d32411734afe1a803bc1aa488654cf09f3d6acb73934b09 node_modules/@aws-sdk/core/dist-types/submodules/client/util-endpoints/types/EndpointRuleObject.d.ts
+F 644 0ae32d7dda0ce24d9db8ee36ecfa24204e2a03b6596cd922a81a25e7a2dc4ffd node_modules/ws/lib/permessage-deflate.js
 F 644 0ae5b30d45b603bdac2850ced5b10fcd018ba51daf8fa7bd1ebf983c40597297 node_modules/@swc/helpers/cjs/_inherits.cjs
 F 644 0ae66d3b601138905bc085ca3c30f1b0fe4e7857f2843d53b1b707d36630ac4a node_modules/fetch-blob/README.md
 F 644 0ae6e0dd62ba7b29ab2c998af0edb9c00cd0d0523c1bd15e1b32c4697f80222d node_modules/@deepseek-ai/dsh-storage-domain/lib/types/index.d.ts.map
@@ -13440,6 +13441,7 @@ F 644 32098cc56bcd9ff44bfa83b1015a3bc2bb7d2f8f7eecb3113929df732faa8176 node_modu
 F 644 320baedc876b79af55058efbd41544620adf9928c7f37b5ee070bd8b750d4065 node_modules/@deepseek-ai/dsh-forge-gitlab/lib/types/writes.d.ts.map
 F 644 3213386d3d6049137ab26a2d04ad0728c968348cbc459e5fb9456b07a01e8944 node_modules/@aws-sdk/types/dist-types/waiter.d.ts
 F 644 321ff91a8665ca1cf6dfe6d2fb8c4d205bcbc02255d226a9793addfde95c6927 node_modules/@deepseek-ai/dsh-cordis-host-runner/src/registry.ts
+F 644 3222d832684c0b2d73346c6af4ac1b66ff171612628360c6891abf3bc824ed4c node_modules/ws/package.json
 F 644 3225e767a7b37b6629c658d942bf9eba698201de8ae50323eee31e535bd1f265 node_modules/@deepseek-ai/dsh-client-remote-connection/lib/types/client/pairing-approval.js.map
 F 644 32262a7536ed92a4e0faab15317f23bccfb365eb3ef83777468dc20299c8a058 node_modules/@deepseek-ai/dsh-client-ui-settings-account/locale/es.json
 F 644 322658ab3b8cc8c1d02dc7bc42a0eb84385b8025a4404458c84d4b77307b14cc node_modules/@deepseek-ai/dsh-experimental-inspector/lib/devtools/Images/issue-exclamation-filled.svg
@@ -19389,7 +19391,6 @@ F 644 55feda5a981ffe2cbe2af7623641578ca36b1a0b4b7b34574f53073895d0c58b node_modu
 F 644 56004d3242e9ba8b41a57320c32e52cffff6e1134247d8ad1e5b689617538f60 node_modules/@deepseek-ai/dsh-client-ui-sidebar-files/README.zh.md
 F 644 5602248dd35b59bee03cd167f3e8194e2edba417a98eb5099f5ccddcb85328e2 node_modules/@deepseek-ai/dsh-sandbox/README.zh.md
 F 644 560333acff295ecf4744ab3d807e93c5f025111a7fb43e8d4241e8252cb09b11 node_modules/@anthropic-ai/sdk/src/lib/beta-parser.ts
-F 644 56057597671f9f9062602604d4fcc83a44e61aac319d16660c18f2809aa94431 node_modules/ws/lib/permessage-deflate.js
 F 644 56076461ebadbfbbd25cf53a8eaf5e61368f325443f6fe8e6ed9bea5d7b24445 node_modules/ajv/dist/vocabularies/validation/limitContains.js.map
 F 644 560c000f11f363d016e4f183fe4d2d5db81e814eb4de3ceb0d84c18e673e4b0e node_modules/@deepseek-ai/dsh-experimental-inspector/lib/devtools/Images/arrow-collapse.svg
 F 644 560e2aaab48f4a25b143aede1f13d2284a1d7551b49b28b508b3733ff883f1bc node_modules/@earendil-works/pi-ai/dist/api/pi-messages.lazy.d.ts
@@ -26522,6 +26523,7 @@ F 644 80b50da925da80f49475c30bd5db965c932b6f780b5b15fb2d305ebe589e3586 node_modu
 F 644 80b7e7ee19114e99d853e76b3d03cb2e8ec3b6dc78f949ecd01deb366271d5d3 node_modules/openai/src/resources/realtime.ts
 F 644 80b81d2cfc5705476a49d2aa2972c81bd733973fe9c20fdb99bbd16ff48924f7 node_modules/@anthropic-ai/sdk/src/version.ts
 F 644 80b95e1a765cc03fbfff129214cf843747f05a7bc9d8d638a5d61ce291ab3e0b node_modules/@deepseek-ai/dsh-user-questions/README.zh.md
+F 644 80be452383aab2073f632abf3825f61454e458fc6487b05d770ee15bb0ff5a23 node_modules/ws/lib/websocket.js
 F 644 80be57c4bc29f9832224005b41240340feed3be4179a9544a92964beea21bb02 node_modules/@deepseek-ai/dsh-experimental-client-ui-forge/lib/types/client/review-page/ReviewPage.d.ts
 F 644 80bec17222787fbe32f40c22585c2edf26c6f5bd8c7f5384fa1493528f00a7f9 node_modules/@deepseek-ai/libreoffice-kit-linux-arm64-glibc/program/share/theme_definitions/ios/tabitem-first-selected.svg
 F 644 80c12b7ecc937d54c6074ad57c4f9200ef83fad416d4c2135ab33b30a5399bcf node_modules/@deepseek-ai/dsh-jobs/lib/types/archive-admission.js.map
@@ -26927,6 +26929,7 @@ F 644 83153eaf3f471fe4ad951ab626a29314129e260c45e4c2da84ad9b23e91e7a3b node_modu
 F 644 83178bd51fd4462eb158e65862c6908f5f981bc9c4ca3168644393208044dfda node_modules/@deepseek-ai/dsh-commands/src/types.ts
 F 644 831a442e970a100bde8b388248a766642a4739930e077c7ea8817fc3a3b8845b node_modules/@anthropic-ai/sdk/resources/beta/organization/federation/rules/index.js.map
 F 644 831a5165f97fe8eba6765d850061e7716cfaed69eef7f586f105ab361818733a node_modules/@deepseek-ai/dsh-api-remotes/README.i18n.yaml
+F 644 831d11e8b717c2f0729246a44e735ccf6645bbff08804f1e0698f1ca2d78e248 node_modules/ws/lib/websocket-server.js
 F 644 832266985d08193e926fb4df05f3c14563fefa1a81f876cb287e9f830e72a2a7 node_modules/@deepseek-ai/dsh-client-ui-settings-account/lib/types/client/AccountOnboarding.d.ts
 F 644 83232645329622be783a48fc962dc924a30abe2df6f83469875f5d4f663008d1 docs/upgrade-guide/v0.2.3-alpha.4/exec-host-ssh-bootstrap-settings/guide.zh.md
 F 644 8323f98c9d5dba12f5f70547255bd7291bd9d08b4207774d190c88bc808ec2c6 node_modules/@deepseek-ai/dsh-app-boot/lib/types/profile-plugins.d.ts
@@ -34962,7 +34965,6 @@ F 644 b1835591f5318e705a49991594091eb2f0fcf9f55d2b31f68a85b7eac2099e34 node_modu
 F 644 b187b0eec52c39f20f2e240cedc433bda69bdede30e4a8906ee8c2d230502273 node_modules/@deepseek-ai/dsh-command-compact/README.zh.md
 F 644 b187c95a5912758c59a392f119352ca651e11a4ae9391e6901a7138792668530 node_modules/@deepseek-ai/dsh-tool-fs-search/locale/fr.json
 F 644 b1885abfb1389a5c8903fa43a72db51e51b12815ef0bed61157d182ebff9527c node_modules/openai/lib/beta/agents/parse-result.mjs.map
-F 644 b18a49c9e102ad02a167a0b9ab99e653c2e3880c749f5e96dc90a349cd836fc8 node_modules/ws/package.json
 F 644 b18b34f37a5b653149205985c7a71dfc8f0a8e3d2ed4d1e0f31baa5b5b906ed6 node_modules/@anthropic-ai/sdk/src/lib/tools/BetaToolRunner.ts
 F 644 b18f30e31ed4171159550c01365a11d25bf7facfa89f6de125e8e881a3674287 node_modules/openai/src/resources/live/sessions.ts
 F 644 b18fb6de6bf4e9463e7b867d4eb94b3dc03d8098f23776582801cb734febe5d0 node_modules/@anthropic-ai/sdk/helpers/index.js.map
@@ -35190,7 +35192,6 @@ F 644 b2bc2fd098c59100364ff4dac71521c6f8c5d94d1525dc385c81d86f91b347f7 node_modu
 F 644 b2bc91815db16724f19737e0a3e9bc9f3907458092f2320f60a83decca53e99c node_modules/@opentelemetry/resources/build/esm/Resource.js
 F 644 b2bc91815db16724f19737e0a3e9bc9f3907458092f2320f60a83decca53e99c node_modules/@opentelemetry/resources/build/esnext/Resource.js
 F 644 b2bd26ede2720bca65ceefc5b3948ff0a5b16aed0e6cdbd68405c8737fc45ca1 node_modules/@anthropic-ai/sdk/internal/detect-platform.mjs
-F 644 b2beb104dd570adbf6b93c5d927b6e7c0dd4726008ec4015280b2e0f407a0c1b node_modules/ws/lib/websocket-server.js
 F 644 b2c1a89ae904df9ba924d3bf14b16ff713298f08da3c483b748059e773064f85 node_modules/@aws-sdk/client-bedrock-runtime/dist-types/ts3.4/runtimeConfig.native.d.ts
 F 644 b2c756e131b9fa306c63ef6f1143cc1ae399c5166b1f972fafb462d4e04fb588 node_modules/@deepseek-ai/dsh-client-ui-sidebar-right/lib/types/client/tab-registry.d.ts.map
 F 644 b2c7f57f09021177d8c10dda96290eb7a4ab30149ed83db699497322bbf61979 lib/types/profile-boot.d.ts.map
@@ -39878,7 +39879,6 @@ F 644 cf489a6e59dd0955ef9ca12f9d1f1d26d6a17af5c1f2ea7b4b72daa840a61224 node_modu
 F 644 cf49804ddf19e2fd77df16be6a154e90f38f5c3edb8ecd922909d516fed8928f node_modules/@deepseek-ai/dsh-plugin-manager/locale/ru.json
 F 644 cf4a4d414d05d9f96ad5ba3ec82810758500145499517b48c1a016146e9c73db node_modules/@deepseek-ai/dsh-exec-host/lib/daemon.js
 F 644 cf4c3d5bb3ea9d8e2732771114ab76d5ac8a499bc7bc3da951cc84e3bab813a1 node_modules/@deepseek-ai/dsh-client-ui-react/lib/client.react-jsx-runtime.js
-F 644 cf4c7fffcbd2d1301d02422deb4afcbdcfeeaa9d92b1c54aa5d8da19fffd8f16 node_modules/ws/lib/websocket.js
 F 644 cf4de899ecffd66a90d8cef6f4c7d127d31f77f776d8e173d41c30d2d7632cf7 node_modules/@deepseek-ai/cosmokit/src/array.ts
 F 644 cf4e0398f48d36f27c07b575d90703685c80a428fded74ba2d0aa8ea75769969 node_modules/@deepseek-ai/dsh-sandbox/lib/types/escalation.d.ts
 F 644 cf4fb145a584da942f56207366fa76b8c5d7f8c5e863c2f608bf002fb0908d03 node_modules/@aws-sdk/credential-provider-http/node_modules/@smithy/node-http-handler/dist-es/http2/ClientHttp2SessionRef.js
@@ -48480,4 +48480,4 @@ L ../semver/bin/semver.js node_modules/.bin/semver
 L ../which-command/cli.js node_modules/.bin/which-command
 L ../which/bin/node-which node_modules/.bin/node-which
 L ../yaml/bin.mjs node_modules/.bin/yaml
-# aggregate 24a049d9402401b7442b561896b767b97c707155e0acf9f4c80723d23682635f
+# aggregate 16f98ab4d184f80026c1bd15c29243ba2d91ec4857e028cb4124b7fe00e9998d

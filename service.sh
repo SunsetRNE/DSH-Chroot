@@ -616,8 +616,13 @@ rt_real_start() {
     # 校验链⑤：跑起来的那个东西是不是它 —— 容器内 dsh --version 必须等于这一层的版本。
     # payload.md §5 说这是「最重要、也最容易跳过」的一道：之前从没做过。
     _want_ver=$(json_field "$(dsh_dir_of "$_layer")/.layer" version)
+    # 容器里的 node 要 libatomic.so.1（Node 26 的官方二进制），精简 rootfs 里没有：node 层的 lib/
+    # 带着一份，容器里在 /opt/dsh/node/lib。两处进容器都得把 LD_LIBRARY_PATH 指过去 —— 少一处，
+    # 容器里的 node 就起不来（真机 2026-12-16：dsh --version = 空，dsh.log 里
+    # node: libatomic.so.1: cannot open shared object file）。
     _got_ver=$(timeout "$RT_VERIFY_TIMEOUT" chroot "$_r" /usr/bin/env -i \
         PATH="$RT_NODE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        LD_LIBRARY_PATH="$RT_NODE/lib" \
         HOME=/root DSH_HOME="$RT_HOME_IN" \
         "$RT_DSH/bin/$RT_CMD" --version 2>>"$_dshlog" | head -n1 | tr -d ' \r')
     _got_ver=${_got_ver#v}
@@ -631,6 +636,7 @@ rt_real_start() {
     setsid sh -c 'printf "%s\n" "$$" >"$1"; awk "{print \$22}" "/proc/$$/stat" >"$2"; shift 2; exec "$@"' sh "$PID_FILE" "$PID_STAMP" \
         chroot "$_r" /usr/bin/env -i \
         PATH="$RT_NODE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        LD_LIBRARY_PATH="$RT_NODE/lib" \
         HOME=/root DSH_HOME="$RT_HOME_IN" TMPDIR=/tmp SHELL=/bin/bash LANG=C.UTF-8 TERM=xterm-256color \
         "$RT_DSH/bin/$RT_CMD" "$RT_PROFILE" --port "$RT_PORT" --no-open --host 127.0.0.1 \
         </dev/null >"$RUN_DIR/.boot.fifo" 2>>"$_dshlog" &

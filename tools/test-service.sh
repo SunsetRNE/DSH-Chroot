@@ -840,6 +840,21 @@ fi
 rm -rf "$T6" 2>/dev/null || true
 
 echo
+echo "== 11g) 进容器的两处环境都带 LD_LIBRARY_PATH=\$RT_NODE/lib（node 层的 libatomic 靠它被找到）=="
+# 真机 2026-12-16：Node 26 的官方二进制要 libatomic.so.1，chroot-distro 的精简 rootfs 里没有；
+# node 层自带一份放在层的 lib/（容器里 /opt/dsh/node/lib）。版本校验与正式启动两处 env -i
+# 少一处，容器里的 node 就起不来（dsh --version = 空）。真容器要 root，这里做接线检查：
+# 从每个「chroot … env -i」起到命令行为止的续行里，都得有那一行。
+_n_env=$(grep -c 'chroot "[$]_r" /usr/bin/env -i' "$SVC")
+_n_ld=$(sed -n '/chroot "[$]_r" \/usr\/bin\/env -i/,/[^\\]$/p' "$SVC" \
+    | grep -c 'LD_LIBRARY_PATH="[$]RT_NODE/lib"')
+if [ "$_n_env" = "2" ] && [ "$_n_ld" = "2" ]; then
+    _ok "两处 chroot env -i 都带 LD_LIBRARY_PATH"
+else
+    _no "进容器的环境漏了 LD_LIBRARY_PATH" "env -i 处数 / 带上的处数 = $_n_env / $_n_ld"
+fi
+
+echo
 echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="
 # 按 customize.sh 的结果把壳落到 DSH_ROOT，再原样跑模块的开机钩子
 T2=$(mktemp -d /tmp/dsh-boot.XXXXXX)

@@ -17,13 +17,13 @@
 | 设备侧证据（root 形态 / 系统版本 / 固件包） | ✅ 齐了（见 §4、[docs/recovery.md](./recovery.md) §9） |
 | **设备 shell 通道** | ✅ **已连接**（2026-10-16，经 root：`uid=0` + SELinux `u:r:ksu:s0`）；只读核查已跑完 → §5 |
 | **命门：容器内 PTY** | ✅ **完全闭环**（2026-10-18）：proot 实测（§9.1）+ **真 chroot 复验**（§9.1.1，chroot-distro 2.1.0 + ubuntu noble，`/dev/pts/0`） |
-| **壳骨架**（service.sh + dsh-ctl） | ✅ 2026-10-18：六条契约 + 退出码 + 两层 bootstrap（Node 层复用）· 契约测试 127 + 11 条，dash/mksh 双端与 CI 全绿 |
+| **壳骨架**（service.sh + dsh-ctl） | ✅ 2026-10-18：六条契约 + 退出码 + 两层 bootstrap（Node 层复用）· 契约测试 128 + 11 条，dash/mksh 双端与 CI 全绿 |
 | **版本闸门（三实现 + 真机）** | ✅ **真机闭环**（2026-10-17）：mksh R59 · PJD110 / Android 16 · `RESULT ok 76/76`；Python / POSIX sh / Node 三实现同一张表（[versioning §9](./versioning.md)） |
 | **版本号分层（ADR-025）** | ✅ 2026-10-18：第 4 位 = 烘焙台账 `seq`（对着 `baked`，不对着 `floor`）· 三份真源各管一件事 · [tools/test-versioning.py](../tools/test-versioning.py) 25 条断言（含拒绝类） |
-| **版本闸门接线（ADR-026）** | ✅ 2026-10-18：`decide` 纯函数（22 条向量 · 5 实现 98/98）· `service.sh start` 前判定 · 低于 floor **回落 baked** · 新退出码 **50** · 壳契约 127 条（dash/mksh） |
+| **版本闸门接线（ADR-026）** | ✅ 2026-10-18：`decide` 纯函数（22 条向量 · 5 实现 98/98）· `service.sh start` 前判定 · 低于 floor **回落 baked** · 新退出码 **50** · 壳契约 128 条（dash/mksh） |
 | **模块打包（引导器包）** | ✅ 2026-10-18：`tools/build-module.py` · 确定性 + 安装模拟 **23/23**（[docs/module.md](./module.md)）· 首装失败已定位并修（A23：包根 `install.sh` 被判 legacy）。2026-10-19：13 条目，内置 `bin/chroot-distro`（GPLv3）+ 随包许可证。2026-10-28：**14 条目**（+`lib/errors.sh`）/ 自测 **24/24** |
 | **vendor 基准线（ADR-027）** | ✅ 2026-10-19：chroot-distro 脚本原样 + GPLv3；DSH tarball + 616 包 shrinkwrap + **68,198 项** `tree.sha256`（两次独立安装树哈希相同；2026-10-28 随 rc.4 整份重做）；`tools/vendor-check.py` 进 CI；仓库 MIT / 组件 GPLv3 双声明 |
-| **payload（两层）** | ✅ 2026-10-19 首烘 / **2026-10-28 换 dsh 层**：`node-24.21.0.tar.gz` 60.4 MiB · `dsh-0.2.1-rc.4.tar.gz` 154.0 MiB（68,202 条目 / 63,045 文件 / sha256 `7c31ca6a…`）；两次独立安装树哈希相同；**真实归档离线自举 89 s → status ok (baked)**（[payload.md](./payload.md) §4）。**2026-12-16 两层重烘**：`node-26.15.0.tar.gz` 65.5 MiB · `dsh-0.3.0-rc.2.tar.gz` 215.6 MiB（48,487 条目 / 43,381 文件 / sha256 `2c32318d…`），两次独立安装树哈希相同（48,482 项）；`tools/bake.sh` + `bake.yml`（arm64 托管机，手动触发） |
+| **payload（两层）** | ✅ 2026-10-19 首烘 / **2026-10-28 换 dsh 层**：`node-24.21.0.tar.gz` 60.4 MiB · `dsh-0.2.1-rc.4.tar.gz` 154.0 MiB（68,202 条目 / 63,045 文件 / sha256 `7c31ca6a…`）；两次独立安装树哈希相同；**真实归档离线自举 89 s → status ok (baked)**（[payload.md](./payload.md) §4）。**2026-12-16 两层重烘**：`node-26.15.0.tar.gz` 65.5 MiB · `dsh-0.3.0-rc.2.tar.gz` 215.6 MiB（48,487 条目 / 43,381 文件 / sha256 `69acec06…`），两次独立安装树哈希相同（48,482 项）；`tools/bake.sh` + `bake.yml`（arm64 托管机，手动触发） |
 | **P1 载体（sdk profile）** | ✅ **协议闭环**（2026-10-28，[ADR-028](./decisions.md)）：`dsh --profile sdk` 走 **stdio JSON-RPC** · `initialize`→`serverInfo` 全往返 **1221 ms** · 设备探针 `verify-sdk-protocol.sh` + CI 契约 `test-sdk-protocol.sh` **22 条**（dash；mksh 再 3 条） |
 | **P2 载体（web profile，真容器启动）** | ✅ **闭环**（2026-10-28，[ADR-029](./decisions.md)）：真 chroot + 两层 `bind(ro)` → `dsh web --port 0` → 启动行取端口/token → `run/dsh.json`(0600)；真机 `http=200` / 37,971 B / `<title>DeepSeek Harness</title>`，无 token → 401；停后挂载清零。设备探针 `verify-runtime.sh` **18 条** · 契约测试 **47 条**（dash）· 新退出码 **60** |
 | **基线抬升（seq=3）** | ⏳ 2026-12-16：DSH **0.3.0-rc.2**（npm `next`，2026-12-14 发布）+ Node **26.15.0**（0.3.0-rc.2 的 `engines` 要求 `^24.22.3 \|\| >=26.13.1`，旧 node 层 24.21.0 不满足）；floor 跟 baked；vendor tarball 与安装树基准已换、payload 两层已重烘（2026-12-16）；真机复验待做 |
@@ -36,7 +36,7 @@
 1. ~~版本闸门：一张向量表 + 三份实现~~ ✅ **已完成（2026-10-17）**：[spec/gate-vectors.json](../spec/gate-vectors.json)（现 98 条向量）·
    Python / POSIX sh / Node 三实现逐条一致，`python3 tools/check-gate.py` 全绿；变异测试证明这道检查**会红**。
    真机自检脚本 [tools/verify-gate-device.sh](../tools/verify-gate-device.sh) 保留（真机 76/95 待按新版重跑）。
-2. ~~壳骨架（service.sh + dsh-ctl）~~ ✅ **已完成（2026-10-18）**：六条契约 + 两层 bootstrap + 版本闸门接线；契约 127 + 11 条（dash/mksh）。
+2. ~~壳骨架（service.sh + dsh-ctl）~~ ✅ **已完成（2026-10-18）**：六条契约 + 两层 bootstrap + 版本闸门接线；契约 128 + 11 条（dash/mksh）。
 3. ~~模块打包（引导器 < 1 MB）~~ ✅ **已完成（2026-10-18）**：13 条目 · 安装模拟 23/23 · 当前 **1.0.21.3 / versionCode 24**（内置 chroot-distro，GPLv3 随包）。
 4. ~~payload 首烘~~ ✅ **已完成（2026-10-19）**：Node **24.21.0** + pnpm **11.28.5** + DSH **0.2.0-rc.2**；
    两层 ≈177 MiB（解压 ≈741 MiB）；真实归档离线自举 **89 s**（26k 文件），`status` 报 `ok (baked)`。

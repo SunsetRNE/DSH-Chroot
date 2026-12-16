@@ -133,6 +133,7 @@ dsh-<baked>.tar.gz  + dsh.json      # @deepseek-ai/dsh 完整树 + bin wrapper
 
 1. 建 Ubuntu 24.04 chroot（`chroot-distro install ubuntu` 选 noble）
 2. 容器内装 **Node 26.15.0**（官方 arm64 二进制）+ **pnpm 11.28.5**（上游 pin，见 ADR-011 决定 A.4；开发容器是 24.19.0 / 10.34.5，**不要照抄**）
+   （Node 26 的官方二进制另需 `libatomic.so.1`，精简 rootfs 里没有：node 层自带一份，容器里靠 `LD_LIBRARY_PATH=/opt/dsh/node/lib` 找到，见 [payload.md §4](./payload.md)）
 3. `npm i -g @deepseek-ai/dsh@0.3.0-rc.2 --prefix <stage> --allow-scripts=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs`
    （`--allow-scripts` **不是可选项**：npm 11 默认拦装脚本，漏了就得到一棵没有 `node-pty`/`koffi` 二进制的树，而树哈希照样自洽）
 4. **验证四件事**（任何一条不过就不要继续；`[x]` 是新基线 0.3.0-rc.2 / Node 26.15.0 的记录）：

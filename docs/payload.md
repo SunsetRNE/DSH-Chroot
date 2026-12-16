@@ -76,10 +76,22 @@ python3 tools/build-payload.py --selftest        # 两层各自：确定性 + �
 
 | 层 | 归档 | 压缩后 | 解压后 | 内容 |
 |---|---|---|---|---|
-| node | `node-26.15.0.tar.gz` | 65.5 MiB | 243 MiB | Node 26.15.0 官方 tarball（npm 11.21.3）+ pnpm 11.28.5 |
+| node | `node-26.15.0.tar.gz` | 65.5 MiB | 243 MiB | Node 26.15.0 官方 tarball（npm 11.21.3）+ pnpm 11.28.5 + `lib/libatomic.so.1` |
 | dsh | `dsh-0.3.0-rc.2.tar.gz` | 215.6 MiB | 738 MiB | 48,487 条目（665 包的干净 `npm i -g` 树 + `bin/dsh` wrapper） |
 
-dsh 层做了两次独立 `npm i -g`，48,482 项树清单逐字节相同（aggregate `24a049d9…`），tar 由该树确定性构建；
+dsh 层做了两次独立 `npm i -g`，48,482 项树清单逐字节相同（aggregate `16f98ab4…`），tar 由该树确定性构建；
+
+> **同日重烘，dsh 层的哈希变了**（2026-12-16 09:03Z → 15:15Z）：`ws` 8.23.2 → 8.23.3，10:50Z 上游发布的补丁版。
+> 树里只有这一个包的 4 个文件不同，48,482 项不变，压缩后 226,067,366 → 226,067,519 字节。烘焙只钉死 dsh 自己的
+> 版本与 integrity，传递依赖每次从 registry 现解析，所以同一 `baked` 隔几小时重烘，dsh 层会跟着漂；
+> `manifest.layers` 记的始终是最近一次烘焙的产物。
+
+node 层多带一份 `lib/libatomic.so.1`：Node 26 的官方 arm64 二进制依赖它，而 chroot-distro 的精简 rootfs 里没有
+（真机 2026-12-16：起容器报「dsh --version = 空」，`log/dsh.log` 里是
+`node: libatomic.so.1: cannot open shared object file`）。它取自烘焙机（Ubuntu 24.04，与容器发行版同款）的
+`libatomic1` 包，原样放进层里；壳起容器时用 `LD_LIBRARY_PATH=/opt/dsh/node/lib` 指过去。node 二进制本身只要求到
+`GLIBCXX_3.4.21` / `GLIBC_2.28`，noble 自带的 libstdc++6 与 glibc 都够，所以只补这一个库。
+许可证：GPL-3.0-or-later + GCC Runtime Library Exception 3.1，见 [NOTICE](../NOTICE)。
 node 层的 tarball sha256 与 pnpm 的 integrity 都在烘焙脚本里钉死。两层的 sha256 已填回 `manifest.layers`。
 
 > 上一版（`seq=2`）的记录：node 层独立重建两次字节相同；dsh 层同样做了两次独立 `npm i -g`（2026-10-28：rc.4，68,198 项树清单逐字节相同）。
@@ -134,6 +146,7 @@ node 层的 tarball sha256 与 pnpm 的 integrity 都在烘焙脚本里钉死。
 | Node | **26.15.0**（linux-arm64） | 官方 tarball，sha256 `9e5b85bc…fd30af`；0.3.0-rc.2 的 `engines` 要求 `^24.22.3 \|\| >=26.13.1` |
 | npm | **11.21.3** | 随 Node 26.15.0 |
 | pnpm | **11.28.5** | 不变（npm registry，sha512 `SEVj0wtM…Nng==`） |
+| libatomic.so.1 | 随 Ubuntu 24.04 的 `libatomic1`（gcc-14） | 烘焙机 apt 包原样拷进 node 层 `lib/`；Node 26 需要它而精简 rootfs 没有；GPL-3.0-or-later + GCC Runtime Library Exception 3.1（[NOTICE](../NOTICE)） |
 
 开发容器里是 Node 24.19.0 / pnpm 10.34.5（DSHA 自带）—— 那是**验证环境**，不是烘焙值。
 `node-pty` 的 `linux-arm64` 预编译在 Node 24.21.0 上已实测可 `pty.spawn`；**Node 26.15.0 上已于 2026-12-16 在烘焙机（arm64 Ubuntu 24.04，宿主路径）实测通过**，真机容器内待复验（docs/baseline.md §6）。
