@@ -4,6 +4,7 @@
 # 跑在 GitHub Actions 的 ubuntu-24.04-arm 上（.github/workflows/bake.yml）：arm64 + glibc，
 # 与容器发行版（Ubuntu 24.04）一致。两层都只用**仓库里钉死的上游**，不碰发行版仓库：
 #   node 层：Node 官方 linux-arm64 tarball（sha256 钉死）+ pnpm（registry integrity 钉死）
+#            + libatomic.so.1（烘焙机的；Node 26 要它，精简 rootfs 里没有）
 #   dsh  层：npm install -g @deepseek-ai/dsh@<baked>，做两次独立安装，树哈希必须相同
 #
 # 产出（$BAKE_OUT，默认 build/bake/out）：
@@ -101,6 +102,28 @@ curl -fsSL --retry 3 --retry-delay 2 -o "$WORK/dl/$NODE_TARBALL" \
 (cd "$WORK/dl" && printf '%s  %s\n' "$NODE_SHA256" "$NODE_TARBALL" | sha256sum -c -) \
     || fail "Node tarball sha256 与钉死值不符"
 tar -xJf "$WORK/dl/$NODE_TARBALL" -C "$NODE_STAGE" --strip-components=1
+
+# Node 26 的官方二进制要 libatomic.so.1，chroot-distro 的精简 rootfs 里没有（真机 2026-12-16：
+# 起容器报「dsh --version = 空」，容器里 node: libatomic.so.1: cannot open shared object file）。
+# 把烘焙机（Ubuntu 24.04，与容器发行版同款）的 libatomic 放进 node 层的 lib/，
+# 壳起容器时用 LD_LIBRARY_PATH=/opt/dsh/node/lib 指过去。
+# 许可证：GPL-3.0-or-later + GCC Runtime Library Exception 3.1（见 NOTICE）。
+ATOMIC_REAL=""
+for _atomic_f in /usr/lib/aarch64-linux-gnu/libatomic.so.1.*; do
+    [ -f "$_atomic_f" ] && ATOMIC_REAL=$_atomic_f && break
+done
+[ -n "$ATOMIC_REAL" ] || fail "烘焙机上没有 libatomic.so.1.*（先装 libatomic1）"
+cp "$ATOMIC_REAL" "$NODE_STAGE/lib/$(basename "$ATOMIC_REAL")"
+ln -sf "$(basename "$ATOMIC_REAL")" "$NODE_STAGE/lib/libatomic.so.1"
+[ -e "$NODE_STAGE/lib/libatomic.so.1" ] || fail "libatomic 没放进 node 层"
+ATOMIC_PKG=$(dpkg-query -W -f='${Version}' libatomic1 2>/dev/null || echo 未知)
+# node 必须真的从层里加载它（LD_LIBRARY_PATH 先于系统默认目录）
+_atomic_from=$(LD_DEBUG=libs LD_LIBRARY_PATH="$NODE_STAGE/lib" node -e '' 2>&1 | grep -m1 'trying file=.*libatomic' || true)
+case $_atomic_from in
+    *"$NODE_STAGE/lib/"*) ;;
+    *) fail "node 没有从 node 层加载 libatomic（实得：${_atomic_from:-空}）" ;;
+esac
+printf 'libatomic %s（libatomic1 %s）→ node 层 lib/libatomic.so.1\n' "$(basename "$ATOMIC_REAL")" "$ATOMIC_PKG"
 
 PATH="$NODE_STAGE/bin:$PATH"
 export PATH
@@ -283,6 +306,8 @@ DSH_TAR="$OUT/payload/dsh-${BAKED}.tar.gz"
     printf 'node        : %s（tarball sha256 %s）\n' "$NODE_VER" "$NODE_SHA256"
     printf 'npm         : %s\n' "$NPM_VER"
     printf 'pnpm        : %s\n' "$PNPM_VER"
+    printf 'libatomic   : %s · sha256 %s · libatomic1 %s\n' "$(basename "$ATOMIC_REAL")" \
+        "$(sha256sum "$ATOMIC_REAL" | cut -d' ' -f1)" "$ATOMIC_PKG"
     printf 'baked       : %s\n' "$BAKED"
     printf 'tree        : %s 项 · aggregate %s（两次独立安装相同）\n' "$TREE_ENTRIES" "$TREE_AGG"
     printf 'node layer  : %s 字节 · sha256 %s\n' "$(wc -c <"$NODE_TAR" | tr -d ' ')" "$(sha256sum "$NODE_TAR" | cut -d' ' -f1)"
