@@ -1,0 +1,299 @@
+#!/bin/sh
+# tools/bake.sh —— payload 两层的烘焙脚本（docs/payload.md §4 / §8、vendor/README.md「更新流程」）
+#
+# 跑在 GitHub Actions 的 ubuntu-24.04-arm 上（.github/workflows/bake.yml）：arm64 + glibc，
+# 与容器发行版（Ubuntu 24.04）一致。两层都只用**仓库里钉死的上游**，不碰发行版仓库：
+#   node 层：Node 官方 linux-arm64 tarball（sha256 钉死）+ pnpm（registry integrity 钉死）
+#   dsh  层：npm install -g @deepseek-ai/dsh@<baked>，做两次独立安装，树哈希必须相同
+#
+# 产出（$BAKE_OUT，默认 build/bake/out）：
+#   payload/node-<ver>.tar.gz + node.json · payload/dsh-<baked>.tar.gz + dsh.json
+#   tree-baseline/{npm-shrinkwrap.json,tree.sha256,SOURCE.json}   ← 回写 vendor/dsh 用
+#   smoke/*.log · bake-report.txt
+#
+# 退出码：0 = 两层烘好且冒烟全过；1 = 有冒烟项没过（产物照样产出，便于诊断）；2 = 前置 / 输入不对
+#
+# 冒烟跑的是**宿主路径**（不是 chroot）：它只能说明「层在 arm64 glibc 上能跑」，
+# 真机容器里的结论以 tools/verify-runtime.sh 与四件复验为准（docs/baseline.md §6）。
+
+set -eu
+
+ROOT=$(cd -- "$(dirname -- "$0")/.." && pwd)
+WORK=${BAKE_WORK:-$ROOT/build/bake}
+OUT=${BAKE_OUT:-$WORK/out}
+
+# ---- 钉死的上游（docs/payload.md §8）----
+NODE_VER=26.15.0
+NODE_TARBALL=node-v${NODE_VER}-linux-arm64.tar.xz
+NODE_SHA256=9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af
+PNPM_VER=11.28.5
+PNPM_INTEGRITY=sha512-SEVj0wtMKtJ8tIqpT/KzAtvOvI/2vyiBbCWJiG4UbOf3bzVPO8GkOOb16XaMMCqgpvet2CMpA81M+BQmy8FNng==
+# npm 11 默认拦装脚本：漏了它，层里的 node-pty / koffi 就是死的，而树哈希照样「自洽」。
+ALLOW_SCRIPTS=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs
+
+SOFT_FAIL=0
+
+step() { printf '\n== %s ==\n' "$*"; }
+fail() {
+    printf 'bake: %s\n' "$*" >&2
+    exit 2
+}
+soft_fail() {
+    printf 'bake: 冒烟未过 —— %s\n' "$*" >&2
+    SOFT_FAIL=$((SOFT_FAIL + 1))
+}
+
+# ============================================================================
+step "0/7 前置检查"
+# ============================================================================
+[ "$(uname -m)" = aarch64 ] || fail "烘焙机必须是 arm64（当前 $(uname -m)）"
+for _cmd in python3 curl tar xz sha256sum cmp diff; do
+    command -v "$_cmd" >/dev/null 2>&1 || fail "缺命令: $_cmd"
+done
+[ -n "${BAKE_KEEP:-}" ] || rm -rf "$WORK"
+mkdir -p "$WORK/dl" "$WORK/smoke" "$OUT/payload" "$OUT/tree-baseline" "$OUT/smoke"
+
+# baked 取自烘焙台账最后一条（与 gen-version.py / build-payload.py 同一个来源，ADR-025）；
+# 顺带核三件事：vendor 的包版本 = baked、钉死的 Node 不低于 NODE_FLOOR、tarball 哈希没变。
+BAKED=$(python3 - "$ROOT" "$NODE_VER" <<'PY'
+import hashlib
+import json
+import os
+import sys
+
+root, node_ver = sys.argv[1], sys.argv[2]
+bakes = json.load(open(os.path.join(root, "baseline", "bake-ledger.json"), encoding="utf-8"))["bakes"]
+baked = bakes[-1]["baked"]
+src = json.load(open(os.path.join(root, "vendor", "dsh", "SOURCE.json"), encoding="utf-8"))
+if src["version"] != baked:
+    sys.exit("vendor/dsh/SOURCE.json 的 version(%s) 与烘焙台账最后一条 baked(%s) 不一致" % (src["version"], baked))
+
+floor = None
+with open(os.path.join(root, "baseline", "dsh.env"), encoding="utf-8") as fh:
+    for line in fh:
+        if line.startswith("NODE_FLOOR="):
+            floor = line.split("=", 1)[1].strip()
+sys.path.insert(0, os.path.join(root, "tools"))
+import semver  # noqa: E402
+
+if not floor or not semver.gte(node_ver, floor):
+    sys.exit("钉死的 Node %s 低于 NODE_FLOOR %s" % (node_ver, floor))
+
+tarball = os.path.join(root, "vendor", "dsh", "dsh-%s.tgz" % src["version"])
+h = hashlib.sha256()
+with open(tarball, "rb") as fh:
+    for chunk in iter(lambda: fh.read(1 << 20), b""):
+        h.update(chunk)
+if h.hexdigest() != src["tarball_sha256"]:
+    sys.exit("vendor/dsh 的 tarball sha256 与 SOURCE.json 不一致")
+print(baked)
+PY
+) || fail "前置检查未过（见上）"
+printf 'baked=%s · node=%s · pnpm=%s\n' "$BAKED" "$NODE_VER" "$PNPM_VER"
+
+# ============================================================================
+step "1/7 node 层：官方 tarball + pnpm"
+# ============================================================================
+NODE_STAGE="$WORK/stage-node"
+mkdir -p "$NODE_STAGE"
+curl -fsSL --retry 3 --retry-delay 2 -o "$WORK/dl/$NODE_TARBALL" \
+    "https://nodejs.org/dist/v${NODE_VER}/${NODE_TARBALL}"
+(cd "$WORK/dl" && printf '%s  %s\n' "$NODE_SHA256" "$NODE_TARBALL" | sha256sum -c -) \
+    || fail "Node tarball sha256 与钉死值不符"
+tar -xJf "$WORK/dl/$NODE_TARBALL" -C "$NODE_STAGE" --strip-components=1
+
+PATH="$NODE_STAGE/bin:$PATH"
+export PATH
+[ "$(node -v)" = "v${NODE_VER}" ] || fail "node -v = $(node -v)，不是 v${NODE_VER}"
+NPM_VER=$(npm -v)
+
+_got_integrity=$(npm view "pnpm@${PNPM_VER}" dist.integrity)
+[ "$_got_integrity" = "$PNPM_INTEGRITY" ] \
+    || fail "pnpm@${PNPM_VER} 的 integrity 与钉死值不符：${_got_integrity}"
+npm install -g --prefix "$NODE_STAGE" --no-audit --no-fund "pnpm@${PNPM_VER}"
+[ "$(pnpm -v)" = "$PNPM_VER" ] || fail "pnpm -v = $(pnpm -v)，不是 ${PNPM_VER}"
+printf 'node %s · npm %s · pnpm %s\n' "$(node -v)" "$NPM_VER" "$(pnpm -v)"
+
+# ============================================================================
+step "2/7 dsh 层：全局安装 + 从已装好的树生成锁文件"
+# ============================================================================
+# 锁文件从**已装好的树**生成（vendor/README.md：不要用 --package-lock-only 重新 resolve，那会漂）。
+install_dsh() {
+    _prefix="$1"
+    rm -rf "$_prefix"
+    mkdir -p "$_prefix"
+    npm install -g --prefix "$_prefix" --no-audit --no-fund \
+        --allow-scripts="$ALLOW_SCRIPTS" "@deepseek-ai/dsh@${BAKED}"
+    (cd "$_prefix/lib/node_modules/@deepseek-ai/dsh" && npm shrinkwrap)
+    [ -f "$_prefix/lib/node_modules/@deepseek-ai/dsh/npm-shrinkwrap.json" ] \
+        || fail "npm shrinkwrap 没有生成锁文件（$_prefix）"
+}
+
+install_dsh "$WORK/dsh-a"
+
+# ============================================================================
+step "3/7 第二次独立安装 + 树哈希对账"
+# ============================================================================
+install_dsh "$WORK/dsh-b"
+TREE_A="$WORK/dsh-a/lib/node_modules/@deepseek-ai/dsh"
+TREE_B="$WORK/dsh-b/lib/node_modules/@deepseek-ai/dsh"
+
+python3 "$ROOT/tools/vendor-check.py" --write-tree "$TREE_A"
+cp "$ROOT/vendor/dsh/tree.sha256" "$WORK/tree.a.sha256"
+python3 "$ROOT/tools/vendor-check.py" --write-tree "$TREE_B"
+if ! cmp -s "$WORK/tree.a.sha256" "$ROOT/vendor/dsh/tree.sha256"; then
+    diff "$WORK/tree.a.sha256" "$ROOT/vendor/dsh/tree.sha256" | head -20 >&2 || true
+    fail "两次独立安装的树不同 —— 哪一棵都不当基线"
+fi
+TREE_ENTRIES=$(grep -c -v '^#' "$ROOT/vendor/dsh/tree.sha256")
+TREE_AGG=$(tail -n1 "$ROOT/vendor/dsh/tree.sha256" | awk '{print $3}')
+printf '两次安装树相同：%s 项 · aggregate %s\n' "$TREE_ENTRIES" "$TREE_AGG"
+
+# ============================================================================
+step "4/7 组装 dsh 层（dsh/ + bin/dsh wrapper）"
+# ============================================================================
+DSH_STAGE="$WORK/stage-dsh"
+rm -rf "$DSH_STAGE"
+mkdir -p "$DSH_STAGE/bin"
+mv "$TREE_B" "$DSH_STAGE/dsh"
+cat >"$DSH_STAGE/bin/dsh" <<'WRAP'
+#!/bin/sh
+# dsh wrapper —— payload 烘焙时由 tools/bake.sh 生成，不要手改。
+# 层内布局：bin/dsh（本文件）· dsh/（@deepseek-ai/dsh 的完整安装树）。
+# node 不在 dsh 层里：壳把 node 层挂到 /opt/dsh/node 并放进 PATH（service.sh）。
+set -eu
+here=$(cd -- "$(dirname -- "$0")/.." && pwd)
+if command -v node >/dev/null 2>&1; then
+    NODE=node
+elif [ -x /opt/dsh/node/bin/node ]; then
+    NODE=/opt/dsh/node/bin/node
+else
+    echo "dsh: 找不到 node（PATH 里没有，/opt/dsh/node/bin/node 也不在）" >&2
+    exit 127
+fi
+exec "$NODE" "$here/dsh/lib/bin.js" "$@"
+WRAP
+chmod 755 "$DSH_STAGE/bin/dsh"
+
+# ============================================================================
+step "5/7 冒烟（宿主路径，不是 chroot）"
+# ============================================================================
+# 任何一项不过都**继续把层打完**（exit 1），这样一次运行既能拿到可诊断的产物，
+# 又不会让一个「壳会拒绝的层」悄悄混过去。
+mkdir -p "$WORK/home" "$WORK/sdk-cwd"
+
+# 校验链⑤（service.sh）要求：容器内 `dsh --version` 的第一行去掉空格与前导 v 之后，必须等于层版本。
+DSH_VER=$("$DSH_STAGE/bin/dsh" --version 2>"$WORK/smoke/dsh-version.err" | head -n1 | tr -d ' \r' || true)
+DSH_VER=${DSH_VER#v}
+printf 'dsh --version → %s\n' "${DSH_VER:-空}"
+if [ "$DSH_VER" = "$BAKED" ]; then
+    echo "ok   dsh --version = $BAKED"
+else
+    soft_fail "dsh --version = ${DSH_VER:-空}，壳的校验链⑤会拒绝这一层（期望 $BAKED）"
+fi
+
+PTY_RC=0
+HOME="$WORK/home" sh "$ROOT/tools/verify-pty.sh" "$DSH_STAGE/dsh/node_modules" \
+    >"$WORK/smoke/pty.log" 2>&1 || PTY_RC=$?
+if [ "$PTY_RC" -eq 0 ]; then
+    echo "ok   node-pty 起 PTY"
+else
+    soft_fail "node-pty 起不了 PTY（rc=$PTY_RC，见 smoke/pty.log）"
+fi
+
+SDK_RC=0
+HOME="$WORK/home" DSH_HOME="$WORK/home/.dsh" \
+    DSH_BIN="$DSH_STAGE/bin/dsh" DSH_NODE="$NODE_STAGE/bin/node" DSH_SDK_CWD="$WORK/sdk-cwd" \
+    sh "$ROOT/tools/verify-sdk-protocol.sh" >"$WORK/smoke/sdk.log" 2>&1 || SDK_RC=$?
+if [ "$SDK_RC" -eq 0 ]; then
+    echo "ok   sdk profile 的 stdio JSON-RPC 握手"
+else
+    soft_fail "sdk profile 握手失败（rc=$SDK_RC，见 smoke/sdk.log）"
+fi
+cp "$WORK/smoke/"*.log "$OUT/smoke/" 2>/dev/null || true
+
+# ============================================================================
+step "6/7 打两层 payload（确定性 gzip）+ 校验"
+# ============================================================================
+python3 "$ROOT/tools/build-payload.py" --kind node --version "$NODE_VER" --pnpm "$PNPM_VER" \
+    --stage "$NODE_STAGE" --out "$OUT/payload"
+python3 "$ROOT/tools/build-payload.py" --verify "$OUT/payload/node-${NODE_VER}.tar.gz" \
+    --manifest "$OUT/payload/node.json"
+python3 "$ROOT/tools/build-payload.py" --kind dsh --baked "$BAKED" \
+    --stage "$DSH_STAGE" --out "$OUT/payload"
+python3 "$ROOT/tools/build-payload.py" --verify "$OUT/payload/dsh-${BAKED}.tar.gz" \
+    --manifest "$OUT/payload/dsh.json"
+
+# ============================================================================
+step "7/7 安装树基准（回写 vendor/dsh 用）+ 报告"
+# ============================================================================
+cp "$DSH_STAGE/dsh/npm-shrinkwrap.json" "$OUT/tree-baseline/npm-shrinkwrap.json"
+cp "$ROOT/vendor/dsh/tree.sha256" "$OUT/tree-baseline/tree.sha256"
+python3 - "$ROOT" "$OUT" "$DSH_STAGE" "$NODE_VER" "$NPM_VER" <<'PY'
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+root, out, stage, node_ver, npm_ver = sys.argv[1:6]
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+lock = os.path.join(out, "tree-baseline", "npm-shrinkwrap.json")
+tree = os.path.join(out, "tree-baseline", "tree.sha256")
+lines = open(tree, encoding="utf-8").read().splitlines()
+aggregate, entries = lines[-1].split()[-1], len(lines) - 1
+size_mib = int(subprocess.check_output(["du", "-sm", os.path.join(stage, "dsh")]).split()[0])
+
+src = json.load(open(os.path.join(root, "vendor", "dsh", "SOURCE.json"), encoding="utf-8"))
+src["lockfile_sha256"] = sha256_of(lock)
+src["tree_manifest_sha256"] = sha256_of(tree)
+src["tree_baseline_version"] = src["version"]
+src.pop("tree_pending", None)
+src["tree_aggregate"] = aggregate
+src["tree_entries"] = entries
+src["node_modules_size"] = "%d MiB" % size_mib
+src["node"] = node_ver
+src["npm"] = npm_ver
+src["verified"] = (
+    "（%s）两次独立安装（npm %s / Node %s）后按 payload 构建器的权限规则归一，树哈希相同"
+    "（aggregate %s…，%s 项）。⚠️ npm 11 默认拦装脚本：漏了 --allow-scripts 就会得到一棵"
+    "「node-pty / koffi 的二进制缺失」的树，而树哈希照样「自洽」——所以这一行是复现的必需条件，"
+    "不是可选优化。"
+) % (src["version"], npm_ver, node_ver, aggregate[:8], format(entries, ","))
+with open(os.path.join(out, "tree-baseline", "SOURCE.json"), "w", encoding="utf-8") as fh:
+    fh.write(json.dumps(src, ensure_ascii=False, indent=2) + "\n")
+PY
+
+NODE_TAR="$OUT/payload/node-${NODE_VER}.tar.gz"
+DSH_TAR="$OUT/payload/dsh-${BAKED}.tar.gz"
+{
+    printf 'date        : %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    printf 'runner      : %s\n' "$(uname -srm)"
+    printf 'python      : %s · zlib %s\n' "$(python3 -V 2>&1)" \
+        "$(python3 -c 'import zlib; print(zlib.ZLIB_VERSION, zlib.ZLIB_RUNTIME_VERSION)')"
+    printf 'node        : %s（tarball sha256 %s）\n' "$NODE_VER" "$NODE_SHA256"
+    printf 'npm         : %s\n' "$NPM_VER"
+    printf 'pnpm        : %s\n' "$PNPM_VER"
+    printf 'baked       : %s\n' "$BAKED"
+    printf 'tree        : %s 项 · aggregate %s（两次独立安装相同）\n' "$TREE_ENTRIES" "$TREE_AGG"
+    printf 'node layer  : %s 字节 · sha256 %s\n' "$(wc -c <"$NODE_TAR" | tr -d ' ')" "$(sha256sum "$NODE_TAR" | cut -d' ' -f1)"
+    printf 'dsh layer   : %s 字节 · sha256 %s\n' "$(wc -c <"$DSH_TAR" | tr -d ' ')" "$(sha256sum "$DSH_TAR" | cut -d' ' -f1)"
+    printf 'smoke       : dsh --version=%s · pty rc=%s · sdk rc=%s（宿主路径，非 chroot）\n' \
+        "${DSH_VER:-空}" "$PTY_RC" "$SDK_RC"
+} >"$OUT/bake-report.txt"
+cat "$OUT/bake-report.txt"
+
+if [ "$SOFT_FAIL" -ne 0 ]; then
+    printf '\nbake: 两层已产出，但有 %s 项冒烟未过（见上）\n' "$SOFT_FAIL" >&2
+    exit 1
+fi
+printf '\nbake: 完成\n'
