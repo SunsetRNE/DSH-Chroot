@@ -24,6 +24,12 @@ jobs:
       - name: 安装 mksh（真机同款 shell）
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mksh
 
+      # 壳与开机钩子的 shebang 是 #!/system/bin/sh（真机路径）。ubuntu runner 上没有它，
+      # 直接 exec 这类脚本会 ENOENT —— test-service.sh 的「开机钩子默认 real」就红在这里
+      # （2026-12-16 首次在 CI 跑到这一步）。指到刚装好的 mksh，让 runner 在这一点上与真机一致。
+      - name: 提供 /system/bin/sh（真机同款 mksh）
+        run: sudo mkdir -p /system/bin && sudo ln -sf "$(command -v mksh)" /system/bin/sh
+
       # 三份实现 × 一张表：任何一份与 spec 不一致就红（装了 mksh 就自动多跑一个）
       - name: 版本闸门三实现对照
         run: python3 tools/check-gate.py
