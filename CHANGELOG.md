@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.1.0.3（未发布）
+
+- **工作区独立挂载，DSH 以它为运行目录启动** —— 宿主多出第三个目录 `/data/local/dsh/workspace`（0700），bind rw 到容器 `/home/workspace`；dsh 的 cwd 从容器的 `/` 改成 `/home/workspace`。默认工作区保持 DSH 原生形态（`<Documents>/deepseek-harness/default-workspace`），由壳写的 `--patch` overlay 把 `<Documents>` 指到 `/home/workspace/Documents` —— 精简 rootfs 里没有 `xdg-user-dir`，不配的话首次使用直接失败。工作环境与本体（`base/`，只读）、DSH 数据（`data/.dsh`）各管各的，崩了删掉重建即可。契约测试新增 11i；`tools/verify-runtime.sh` 加第 6 节（权限、bind、cwd、overlay、`--dump-config` 复核）。见 [ADR-031](docs/decisions.md)。
+
 ## v1.0.31.3（未发布）
 
 - **rootfs 里的挂载点目录不再是 777** —— `/opt/dsh`、`/opt/dsh/node`、`/opt/dsh/current`、`/root/.dsh` 由壳在 umask 0 下 `mkdir -p` 建成 777。现在起容器前钉住：`/opt/dsh` 三个 755，`/root/.dsh` 700（与宿主侧一致）。契约测试 11h 一并覆盖。

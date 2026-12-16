@@ -7,6 +7,10 @@
 #   收尾会核对两份 .layer 的指纹，被改写就判失败。
 #   建两层 bind → 起容器（dsh web --port 0）→ 从 stdout 启动行拿端口 → 带 token 访问 → stop → 查清理
 #
+# 注意：挂载点在 rootfs 里是和真正的容器共用的（<rootfs>/opt/dsh/node、/root/.dsh、/home/workspace …），
+# 跑之前先 `dsh-ctl stop` 把真正的容器停掉，跑完再起回来。脚本会在 rootfs 里留下 /etc/dsh-chroot/workspace.patch.yml
+# 和 /home/workspace 挂载点（生产环境由模块保留），收尾时把**自己建的**撤掉。
+#
 # 用法:
 #   sh tools/verify-runtime.sh <容器rootfs> <node层目录> <dsh层目录>
 # 例:
@@ -54,7 +58,7 @@ fingerprint() { # $1=文件 -> 内容指纹（sha256，没有就用 cksum）
 
 # 两层的 .layer 都得现成：start 只读它，脚本不代写——
 # 代写会落到 bind 进来的真实层上：node 那份写死 24.21.0（与真层不符），
-# 两份都会把 sha256 字段抹掉，#7 的哈希对账从此失准。
+# 两份都会把 sha256 字段抹掉，#8 的哈希对账从此失准。
 NODE_VER=$(layer_version "$NODE_DIR")
 VER=$(layer_version "$DSH_DIR")
 [ -n "$NODE_VER" ] || { echo "$NODE_DIR/.layer 里读不到 version——先 bootstrap；本脚本不代写 .layer（那会改到真实层）" >&2; exit 2; }
@@ -66,6 +70,9 @@ T=/data/local/tmp/dsh-rt-probe.$$
 mkdir -p "$T/base/node" "$T/base/dsh-$VER" "$T/data" "$T/inbox" "$T/run" "$T/log" 2>/dev/null || {
     echo "建临时 DSH_ROOT 失败：$T" >&2; exit 2
 }
+# rootfs 里这两样若本来就有（模块已经起过容器），收尾时不撤
+HAD_WS_DIR=0; [ -d "$ROOTFS/home/workspace" ] && HAD_WS_DIR=1
+HAD_WS_PATCH=0; [ -e "$ROOTFS/etc/dsh-chroot/workspace.patch.yml" ] && HAD_WS_PATCH=1
 set --
 mount --bind "$NODE_DIR" "$T/base/node" 2>/dev/null || { echo "bind node 层失败" >&2; exit 2; }
 mount --bind "$DSH_DIR" "$T/base/dsh-$VER" 2>/dev/null || { echo "bind dsh 层失败" >&2; exit 2; }
@@ -74,6 +81,11 @@ cleanup() {
     DSH_ROOT=$T DSH_RUNTIME=real sh "$SVC" stop >/dev/null 2>&1
     umount -l "$T/base/dsh-$VER" 2>/dev/null
     umount -l "$T/base/node" 2>/dev/null
+    [ "$HAD_WS_PATCH" = 1 ] || {
+        rm -f "$ROOTFS/etc/dsh-chroot/workspace.patch.yml" 2>/dev/null
+        rmdir "$ROOTFS/etc/dsh-chroot" 2>/dev/null
+    }
+    [ "$HAD_WS_DIR" = 1 ] || rmdir "$ROOTFS/home/workspace" 2>/dev/null
     rm -rf "$T" 2>/dev/null
 }
 trap 'cleanup' EXIT INT TERM
@@ -139,7 +151,58 @@ else
 fi
 
 echo
-echo "== 6) stop：进程、挂载、dsh.json 全清 =="
+echo "== 6) 工作区（ADR-031）：宿主目录、bind、dsh 的 cwd、默认工作区 overlay =="
+[ "$(stat -c %a "$T/workspace" 2>/dev/null)" = "700" ] && ok "宿主 workspace 是 0700" \
+    || no "宿主 workspace 权限不对" "$(stat -c %a "$T/workspace" 2>/dev/null)"
+# bind 挂载在 /proc/mounts 里的「源」是底层块设备，不是被 bind 的那个目录 —— 认同一份目录要看 inode
+_m=$(grep " $ROOTFS/home/workspace " /proc/mounts 2>/dev/null | tail -n1 | cut -d' ' -f4)
+_i_host=$(stat -c %i "$T/workspace" 2>/dev/null)
+_i_in=$(stat -c %i "$ROOTFS/home/workspace" 2>/dev/null)
+case ",$_m," in *,rw,*) _rw=1 ;; *) _rw=0 ;; esac
+if [ "$_rw" = 1 ] && [ -n "$_i_host" ] && [ "$_i_host" = "$_i_in" ]; then
+    ok "bind：$T/workspace → /home/workspace（rw，同一个 inode $_i_host）"
+else
+    no "工作区没挂上" "flags=${_m:-无}；inode 宿主=${_i_host:-?} 容器=${_i_in:-?}"
+fi
+# 容器里的 sh 要自己带 PATH：chroot 不换环境，宿主 shell 的 PATH 在 rootfs 里一个命令都找不到
+in_root() { chroot "$ROOTFS" /usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/sh -c "$1"; }
+printf 'host-side\n' >"$T/workspace/.verify-host" 2>/dev/null
+if in_root 'cat /home/workspace/.verify-host' 2>/dev/null | grep -q '^host-side$'; then
+    ok "宿主写的文件，容器里读得到"
+else
+    no "容器里读不到宿主写的文件"
+fi
+if in_root 'printf "in-container\n" >/home/workspace/.verify-in' 2>/dev/null \
+   && grep -q '^in-container$' "$T/workspace/.verify-in" 2>/dev/null; then
+    ok "容器写的文件，宿主读得到"
+else
+    no "宿主读不到容器写的文件"
+fi
+_cwd=$(in_root "readlink /proc/${PID:-0}/cwd" 2>/dev/null)
+if [ "$_cwd" = "/home/workspace" ]; then ok "dsh 的 cwd 是 /home/workspace"; else no "dsh 的 cwd 不对" "cwd=${_cwd:-读不到}"; fi
+if grep -q 'documentsDirectory: /home/workspace/Documents' "$ROOTFS/etc/dsh-chroot/workspace.patch.yml" 2>/dev/null; then
+    ok "overlay 写着 documentsDirectory: /home/workspace/Documents"
+else
+    no "overlay 内容不对" "$(cat "$ROOTFS/etc/dsh-chroot/workspace.patch.yml" 2>/dev/null | tr '\n' '|')"
+fi
+# dsh 自己认不认这个 overlay：--dump-config 的合成结果里 workspace-controller 带上了 documentsDirectory，
+# 且没有落在我们这一层（dsh: [/etc/dsh-chroot/workspace.patch.yml] …）的告警 —— 那一行没匹配上 bundle 就会这样告警。
+_dump=$(chroot "$ROOTFS" /usr/bin/env -i \
+    PATH=/opt/dsh/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    LD_LIBRARY_PATH=/opt/dsh/node/lib HOME=/root DSH_HOME=/root/.dsh \
+    /bin/sh -c 'cd /home/workspace && exec /opt/dsh/current/bin/dsh --profile web --patch /etc/dsh-chroot/workspace.patch.yml --dump-config' 2>&1)
+case "$_dump" in
+    *'documentsDirectory: /home/workspace/Documents'*) _has=1 ;;
+    *) _has=0 ;;
+esac
+if [ "$_has" = 1 ] && ! printf '%s\n' "$_dump" | grep -q '\[/etc/dsh-chroot/workspace.patch.yml\]'; then
+    ok "dsh --dump-config：workspace-controller 带上了 documentsDirectory，这一层没有告警"
+else
+    no "dsh 没认这个 overlay" "$(printf '%s\n' "$_dump" | grep -n 'workspace-controller\|dsh-chroot\|documentsDirectory' | head -8 | tr '\n' '|')"
+fi
+
+echo
+echo "== 7) stop：进程、挂载、dsh.json 全清 =="
 _out=$(DSH_ROOT=$T DSH_RUNTIME=real sh "$SVC" stop 2>&1); _rc=$?
 if [ "$_rc" -eq 0 ]; then ok "stop -> 0"; else no "stop 应为 0" "rc=$_rc: $_out"; fi
 kill -0 "${PID:-0}" 2>/dev/null && no "进程没死" || ok "进程已退出"
@@ -148,7 +211,7 @@ if [ "$_n" -eq 0 ]; then ok "容器挂载已清空"; else no "仍有 $_n 个挂�
 [ -f "$J" ] && no "dsh.json 没删" || ok "dsh.json 已删"
 
 echo
-echo "== 7) 真实层没被改写（本脚本只读） =="
+echo "== 8) 真实层没被改写（本脚本只读） =="
 [ "$(fingerprint "$NODE_DIR/.layer")" = "$NODE_FP" ] && ok "node 层 .layer 未变" || no "node 层 .layer 被改写了"
 [ "$(fingerprint "$DSH_DIR/.layer")" = "$DSH_FP" ] && ok "dsh 层 .layer 未变" || no "dsh 层 .layer 被改写了"
 

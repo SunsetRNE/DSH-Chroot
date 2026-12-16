@@ -342,6 +342,7 @@ version_state() {
 #   base/node      ro → <rootfs>/opt/dsh/node
 #   base/dsh-<ver> ro → <rootfs>/opt/dsh/current
 #   data/.dsh      rw → <rootfs>/root/.dsh      ← DSH_HOME（data/ 与 .dsh 都是 0700）
+#   workspace      rw → <rootfs>/home/workspace ← 工作环境（宿主 DSH_ROOT/workspace，0700；ADR-031）
 #   proc              → <rootfs>/proc
 #   tmpfs             → <rootfs>/dev            ← 每次起容器重建
 #   devpts            → <rootfs>/dev/pts
@@ -356,6 +357,12 @@ RT_HOME_IN=/root/.dsh
 RT_READY_TIMEOUT=${RT_READY_TIMEOUT:-45}
 RT_VERIFY_TIMEOUT=${RT_VERIFY_TIMEOUT:-30}     # 容器内 dsh --version 对账的超时
 DSH_HOME_HOST="$DSH_ROOT/data/.dsh"
+# 工作区（ADR-031）：第三个宿主目录，与 base（本体，只读）、data/.dsh（DSH 数据）各管各的 —— 可删可重建，
+# 工作环境崩了不动本体。容器里 bind 到 /home/workspace，dsh 以它为运行目录启动。
+DSH_WS_HOST="$DSH_ROOT/workspace"
+RT_WS_IN=/home/workspace
+# 容器里给 dsh 的 --patch overlay：把默认工作区指到工作区挂载点下（见 rt_workspace_patch）。
+RT_WS_PATCH=/etc/dsh-chroot/workspace.patch.yml
 
 rt_container_rootfs() {
     if [ -n "${DSH_CONTAINER_ROOTFS:-}" ]; then printf '%s\n' "$DSH_CONTAINER_ROOTFS"; return 0; fi
@@ -392,7 +399,7 @@ rt_foreign_mounts() { # $1=rootfs -> 每行一个挂载点
     [ -n "$_r" ] || return 0
     awk -v r="$_r/" '$2 ~ "^" r { print $2 }' "$MOUNTS_FILE" 2>/dev/null | while IFS= read -r _m; do
         case $_m in
-            "$_r$RT_NODE"|"$_r$RT_DSH"|"$_r$RT_HOME_IN"|"$_r/proc"|"$_r/dev"|"$_r/dev/pts") ;;
+            "$_r$RT_NODE"|"$_r$RT_DSH"|"$_r$RT_HOME_IN"|"$_r$RT_WS_IN"|"$_r/proc"|"$_r/dev"|"$_r/dev/pts") ;;
             *) printf '%s\n' "$_m" ;;
         esac
     done
@@ -440,7 +447,7 @@ rt_mounts_down() {
     _r=$(rt_container_rootfs)
     [ -n "$_r" ] || return 0
     rt_resolv_down
-    for _m in "$_r$RT_HOME_IN" "$_r$RT_DSH" "$_r$RT_NODE" "$_r/dev/pts" "$_r/dev" "$_r/proc"; do
+    for _m in "$_r$RT_WS_IN" "$_r$RT_HOME_IN" "$_r$RT_DSH" "$_r$RT_NODE" "$_r/dev/pts" "$_r/dev" "$_r/proc"; do
         umount -l "$_m" 2>/dev/null || true
     done
     return 0
@@ -504,6 +511,7 @@ rt_mounts_up() { # $1=rootfs
     rt_bind "$NODE_DIR" "$_r$RT_NODE" ro || return 1
     rt_bind "$(dsh_dir_of "$_layer")" "$_r$RT_DSH" ro || return 1
     rt_bind "$DSH_HOME_HOST" "$_r$RT_HOME_IN" rw || return 1
+    rt_bind "$DSH_WS_HOST" "$_r$RT_WS_IN" rw || return 1
     mount -t proc proc "$_r/proc" 2>/dev/null || true    # 已被别人挂上是常态，不算错
 
     mount -t tmpfs tmpfs "$_r/dev" 2>/dev/null || { log "runtime: 挂 tmpfs 到 $_r/dev 失败"; return 1; }
@@ -589,13 +597,41 @@ rt_runtime_opts() { # 设置 RT_CMD / RT_PROFILE / RT_PORT
 # 壳随后会把换掉的那份 bind 进容器给 root 跑 —— data/ 与 .dsh 一起钉成 700。
 rt_prepare_dirs() { # $1=rootfs
     _pd=$1
-    mkdir -p "$DSH_HOME_HOST" 2>/dev/null || true
-    chmod 700 "$DSH_ROOT/data" "$DSH_HOME_HOST" 2>/dev/null || true
+    mkdir -p "$DSH_HOME_HOST" "$DSH_WS_HOST" 2>/dev/null || true
+    chmod 700 "$DSH_ROOT/data" "$DSH_HOME_HOST" "$DSH_WS_HOST" 2>/dev/null || true
     mkdir -p "$_pd$RT_NODE" "$_pd$RT_DSH" "$_pd$RT_HOME_IN" "$_pd/proc" 2>/dev/null || true
     # rootfs 里的挂载点同样是 umask 0 下 mkdir -p 出来的 777：容器里任何用户都能往 /opt/dsh 下面塞东西、
     # 把挂载点本身换掉，而层是 bind 进来给 root 跑的。/opt/dsh 三个钉 755，DSH_HOME 的挂载点跟宿主侧一样 700。
     chmod 755 "$_pd$RT_ROOT" "$_pd$RT_NODE" "$_pd$RT_DSH" 2>/dev/null || true
     chmod 700 "$_pd$RT_HOME_IN" 2>/dev/null || true
+    # 工作区挂载点（ADR-031）：宿主侧 workspace 700（工作文件不是公共目录）；rootfs 里 /home 本来就有（755）
+    # 就不碰它，是壳顺手建出来的（umask 0 → 777）才钉回 755。
+    _pd_had_home=1
+    [ -d "$_pd/home" ] || _pd_had_home=0
+    mkdir -p "$_pd$RT_WS_IN" 2>/dev/null || true
+    [ "$_pd_had_home" -eq 1 ] || chmod 755 "$_pd/home" 2>/dev/null || true
+    chmod 700 "$_pd$RT_WS_IN" 2>/dev/null || true
+}
+
+# 默认工作区落进工作区挂载点（ADR-031）。DSH 的默认工作区是 <Documents>/deepseek-harness/default-workspace，
+# Linux 上 <Documents> 取自 `xdg-user-dir DOCUMENTS` —— 精简 rootfs 里没有这个命令，不配的话首次使用直接失败。
+# 用 --patch overlay 覆盖 web bundle 里 workspace-controller 这一行的 config；文件放 rootfs 的 /etc/dsh-chroot
+# （模块域、容器里可读），不写进 DSH_HOME（那是用户数据）。壳每次启动重写，内容由 RT_WS_IN 推出来。
+rt_workspace_patch() { # $1=rootfs
+    _wp=$1
+    _wp_dir=$_wp${RT_WS_PATCH%/*}
+    _wp_file=$_wp$RT_WS_PATCH
+    _wp_body="# DSH-Chroot 写入（ADR-031）：默认工作区落在挂载进来的 $RT_WS_IN 下。壳每次启动重写。
+- id: workspace-controller
+  config:
+    documentsDirectory: $RT_WS_IN/Documents"
+    mkdir -p "$_wp_dir" 2>/dev/null || return 1
+    chmod 755 "$_wp_dir" 2>/dev/null || true
+    if [ -f "$_wp_file" ] && [ "$(cat "$_wp_file" 2>/dev/null)" = "$_wp_body" ]; then return 0; fi
+    _wp_tmp="$_wp_file.tmp.$$"
+    ( umask 022; printf '%s\n' "$_wp_body" >"$_wp_tmp" ) 2>/dev/null || { rm -f "$_wp_tmp" 2>/dev/null; return 1; }
+    mv "$_wp_tmp" "$_wp_file" 2>/dev/null || { rm -f "$_wp_tmp" 2>/dev/null; return 1; }
+    return 0
 }
 
 rt_real_start() {
@@ -610,6 +646,10 @@ rt_real_start() {
         return 1
     fi
     rt_prepare_dirs "$_r"
+    if ! rt_workspace_patch "$_r"; then
+        log "runtime: 写不了 $_r$RT_WS_PATCH —— 默认工作区落不到 $RT_WS_IN，不起（少这个 overlay，容器里的 dsh 会直接报错）"
+        return 1
+    fi
 
     rt_mounts_down                     # 清上一次的残留（幂等）
     rm -f "$RUN_DIR/layers-rw" 2>/dev/null || true
@@ -648,12 +688,15 @@ rt_real_start() {
 
     # pid 与启动时刻都由子 shell 自己写（setsid 可能会 fork，$! 不一定等于 dsh 的 pid）；
     # 启动时刻在 exec 之前取，exec 之后 pid 与 starttime 都不变
+    # ADR-031：dsh 以工作区为运行目录启动（容器里的 sh 先 cd 再 exec，pid 不变）；--patch 是启动器自己的
+    # flag，必须排在应用参数（--port 等）之前 —— 启动器把第一个不认识的 token 当作应用参数的开始。
     setsid sh -c 'printf "%s\n" "$$" >"$1"; awk "{print \$22}" "/proc/$$/stat" >"$2"; shift 2; exec "$@"' sh "$PID_FILE" "$PID_STAMP" \
         chroot "$_r" /usr/bin/env -i \
         PATH="$RT_NODE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
         LD_LIBRARY_PATH="$RT_NODE/lib" \
         HOME=/root DSH_HOME="$RT_HOME_IN" TMPDIR=/tmp SHELL=/bin/bash LANG=C.UTF-8 TERM=xterm-256color \
-        "$RT_DSH/bin/$RT_CMD" "$RT_PROFILE" --port "$RT_PORT" --no-open --host 127.0.0.1 \
+        /bin/sh -c 'cd "$1" || { echo "runtime: 进不了工作区 $1" >&2; exit 1; }; shift; exec "$@"' sh "$RT_WS_IN" \
+        "$RT_DSH/bin/$RT_CMD" "$RT_PROFILE" --patch "$RT_WS_PATCH" --port "$RT_PORT" --no-open --host 127.0.0.1 \
         </dev/null >"$RUN_DIR/.boot.fifo" 2>>"$_dshlog" &
     # reader 自己用 exec 切到 /dev/null（见 rt_reader）。调用点不能再带重定向：mksh 会把调用者的
     # stdout/stderr 另存一份给 reader 攥着，`$(dsh-ctl start)` 就永远等不到 EOF（2026-12-16 真机实测）。
@@ -813,6 +856,11 @@ do_status() {
     printf 'version   : %s\n' "$(version_state)"
     printf 'dsh       : %s\n' "$_proc"
     print_runtime_line
+    if [ -d "$DSH_WS_HOST" ]; then
+        printf 'workspace : %s → %s\n' "$DSH_WS_HOST" "$RT_WS_IN"
+    else
+        printf 'workspace : 未建（起容器时创建）\n'
+    fi
     if [ -f "$RUN_DIR/layers-rw" ]; then
         printf 'layers    : rw（只读挂载失败：版本层完整性保护缺失，见 ADR-009/ADR-029）\n'
     fi

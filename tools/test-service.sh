@@ -916,8 +916,9 @@ T7=$(mktemp -d /tmp/dsh-dirs.XXXXXX)
 sed -n '/^rt_prepare_dirs()/,/^}/p' "$SVC" >"$T7/dirs.sh"
 (
     umask 000
-    DSH_ROOT="$T7"; DSH_HOME_HOST="$T7/data/.dsh"
+    DSH_ROOT="$T7"; DSH_HOME_HOST="$T7/data/.dsh"; DSH_WS_HOST="$T7/workspace"   # 工作区本身见 11i
     RT_ROOT=/opt/dsh; RT_NODE=$RT_ROOT/node; RT_DSH=$RT_ROOT/current; RT_HOME_IN=/root/.dsh
+    RT_WS_IN=/home/workspace; RT_WS_PATCH=/etc/dsh-chroot/workspace.patch.yml
     . "$T7/dirs.sh"
     rt_prepare_dirs "$T7/rootfs"
 ) >/dev/null 2>&1
@@ -941,6 +942,127 @@ else
     _no "rt_prepare_dirs 没接上" "$(grep -n 'rt_prepare_dirs' "$SVC" | tr '\n' ' ')"
 fi
 rm -rf "$T7" 2>/dev/null || true
+
+echo
+echo "== 11i) 工作区（ADR-031）：第三个宿主目录 700、挂载点 700、默认工作区 overlay、挂载表认识它 =="
+# 2026-12-17 决定：工作环境与本体（base，只读）、DSH 数据（data/.dsh）各管各的，可删可重建。
+# 真容器要 root：把三个函数的原文抽出来单跑（与 service.sh 里是同一段文本）。
+T8=$(mktemp -d /tmp/dsh-ws.XXXXXX)
+sed -n '/^rt_prepare_dirs()/,/^}/p;/^rt_workspace_patch()/,/^}/p;/^rt_foreign_mounts()/,/^}/p' "$SVC" >"$T8/ws.sh"
+(
+    umask 000
+    DSH_ROOT="$T8/root"; DSH_HOME_HOST="$T8/root/data/.dsh"; DSH_WS_HOST="$T8/root/workspace"
+    RT_ROOT=/opt/dsh; RT_NODE=$RT_ROOT/node; RT_DSH=$RT_ROOT/current; RT_HOME_IN=/root/.dsh
+    RT_WS_IN=/home/workspace; RT_WS_PATCH=/etc/dsh-chroot/workspace.patch.yml
+    . "$T8/ws.sh"
+
+    # (a) rootfs 里没有 /home：壳建出来的 /home 钉 755，挂载点 700，宿主 workspace 700
+    rt_prepare_dirs "$T8/rf"
+    _bad=""
+    for _p in root/workspace:700 rf/home:755 rf/home/workspace:700; do
+        _want=${_p##*:}
+        _got=$(_mode_of "$T8/${_p%%:*}")
+        [ "$_got" = "$_want" ] || _bad="$_bad ${_p%%:*}=$_got(要 $_want)"
+    done
+    if [ -z "$_bad" ]; then
+        _ok "umask 0 下 workspace 700、rootfs 的 /home 755、挂载点 700"
+    else
+        _no "工作区目录权限" "不对:$_bad"
+    fi
+
+    # (b) /home 本来就在（750）：不是壳建的，不碰
+    mkdir -p "$T8/rf2/home"; chmod 750 "$T8/rf2/home"
+    rt_prepare_dirs "$T8/rf2"
+    if [ "$(_mode_of "$T8/rf2/home")" = "750" ] && [ "$(_mode_of "$T8/rf2/home/workspace")" = "700" ]; then
+        _ok "已有的 /home 不改权限（750 仍是 750），挂载点照样 700"
+    else
+        _no "已有的 /home 被改了" "home=$(_mode_of "$T8/rf2/home") ws=$(_mode_of "$T8/rf2/home/workspace")"
+    fi
+
+    # (c) overlay：内容逐字对、0644、目录 0755；被改坏了重写回，不留临时文件
+    _want="# DSH-Chroot 写入（ADR-031）：默认工作区落在挂载进来的 $RT_WS_IN 下。壳每次启动重写。
+- id: workspace-controller
+  config:
+    documentsDirectory: $RT_WS_IN/Documents"
+    _pf="$T8/rf$RT_WS_PATCH"
+    rt_workspace_patch "$T8/rf"; _rc=$?
+    if [ "$_rc" -eq 0 ] && [ "$(cat "$_pf" 2>/dev/null)" = "$_want" ] \
+       && [ "$(_mode_of "$_pf")" = "644" ] && [ "$(_mode_of "$T8/rf/etc/dsh-chroot")" = "755" ]; then
+        _ok "overlay 写出来了（内容逐字对，0644，目录 0755）"
+    else
+        _no "overlay 没写对" "rc=$_rc mode=$(_mode_of "$_pf") 内容: $(cat "$_pf" 2>/dev/null | tr '\n' '|')"
+    fi
+    printf 'x\n' >"$_pf"
+    rt_workspace_patch "$T8/rf"
+    if [ "$(cat "$_pf" 2>/dev/null)" = "$_want" ] \
+       && [ -z "$(ls "$T8/rf/etc/dsh-chroot" 2>/dev/null | grep '\.tmp\.')" ]; then
+        _ok "overlay 被改坏后重写回原样，不留临时文件"
+    else
+        _no "overlay 没重写" "$(ls "$T8/rf/etc/dsh-chroot" 2>/dev/null | tr '\n' ' ')"
+    fi
+
+    # (d) rootfs 路径不是目录：拒绝，不硬写
+    printf 'x\n' >"$T8/notadir"
+    rt_workspace_patch "$T8/notadir"; _rc=$?
+    if [ "$_rc" -ne 0 ] && [ ! -e "$T8/notadir$RT_WS_PATCH" ]; then
+        _ok "rootfs 不是目录时返回失败"
+    else
+        _no "rootfs 不是目录却没拒绝" "rc=$_rc"
+    fi
+
+    # (e) 挂载表：工作区这条是壳自己挂的，不算「壳没登记的挂载」；别的照样报
+    MOUNTS_FILE="$T8/mounts"
+    {
+        printf '/dev/block/dm-0 / ext4 rw 0 0\n'
+        printf '/data/local/dsh/base/node %s/opt/dsh/node ext4 ro 0 0\n' "$T8/rf"
+        printf '/data/local/dsh/base/dsh %s/opt/dsh/current ext4 ro 0 0\n' "$T8/rf"
+        printf '/data/local/dsh/data/.dsh %s/root/.dsh ext4 rw 0 0\n' "$T8/rf"
+        printf '/data/local/dsh/workspace %s/home/workspace ext4 rw 0 0\n' "$T8/rf"
+        printf 'proc %s/proc proc rw 0 0\n' "$T8/rf"
+        printf 'tmpfs %s/dev tmpfs rw 0 0\n' "$T8/rf"
+        printf 'devpts %s/dev/pts devpts rw 0 0\n' "$T8/rf"
+    } >"$MOUNTS_FILE"
+    _fm=$(rt_foreign_mounts "$T8/rf")
+    if [ -z "$_fm" ]; then
+        _ok "7 条壳自己挂的都认识（含 /home/workspace），没有「未登记的挂载」"
+    else
+        _no "工作区挂载被当成了未登记的挂载" "$_fm"
+    fi
+    printf '/data/media %s/sdcard sdcardfs rw 0 0\n' "$T8/rf" >>"$MOUNTS_FILE"
+    _fm=$(rt_foreign_mounts "$T8/rf")
+    if [ "$_fm" = "$T8/rf/sdcard" ]; then
+        _ok "别的挂载（/sdcard）照样报出来"
+    else
+        _no "未登记的挂载没报出来" "得到: $_fm"
+    fi
+) >"$T8/out" 2>&1
+while IFS= read -r _l; do
+    case $_l in
+        "  ok   "*) PASS=$((PASS + 1)) ;;
+        "  FAIL "*) FAIL=$((FAIL + 1)) ;;
+    esac
+    printf '%s\n' "$_l"
+done <"$T8/out"
+# 接线（静态检查）：起挂上、停卸掉、起容器前写 overlay、dsh 以工作区为 cwd 并带 --patch
+_up=$(sed -n '/^rt_mounts_up()/,/^}/p' "$SVC")
+_down=$(sed -n '/^rt_mounts_down()/,/^}/p' "$SVC")
+_start=$(sed -n '/^rt_real_start()/,/^}/p' "$SVC")
+_cmd=$(sed -n '/chroot "[$]_r" \/usr\/bin\/env -i/,/[^\\]$/p' "$SVC")
+if printf '%s' "$_up" | grep -q 'rt_bind "\$DSH_WS_HOST" "\$_r\$RT_WS_IN" rw' \
+   && printf '%s' "$_down" | grep -q '"\$_r\$RT_WS_IN"' \
+   && printf '%s' "$_start" | grep -q 'rt_workspace_patch "\$_r"'; then
+    _ok "rt_mounts_up 挂工作区、rt_mounts_down 卸它、rt_real_start 写 overlay"
+else
+    _no "工作区挂载没接上" "$(printf '%s' "$_up$_down$_start" | grep -n 'RT_WS_IN\|rt_workspace_patch' | tr '\n' ' ')"
+fi
+if printf '%s' "$_cmd" | grep -q "cd \"\$1\"" && printf '%s' "$_cmd" | grep -q 'sh "\$RT_WS_IN"' \
+   && printf '%s' "$_cmd" | grep -q -- '--patch "\$RT_WS_PATCH" --port' \
+   && [ "$(grep -c -- '--patch "\$RT_WS_PATCH"' "$SVC")" = "1" ]; then
+    _ok "dsh 以 /home/workspace 为 cwd 启动，--patch 排在应用参数之前（全文只有这一处）"
+else
+    _no "启动命令行不对" "$(printf '%s' "$_cmd" | tr '\n' '|')"
+fi
+rm -rf "$T8" 2>/dev/null || true
 
 echo
 echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="

@@ -130,6 +130,7 @@ node 层的 tarball sha256 与 pnpm 的 integrity 都在烘焙脚本里钉死。
 | `/data/local/dsh/inbox/` | `dsh-ctl install` 或用户投递 | `service.sh bootstrap` |
 | `/data/local/dsh/base/node/` · `base/dsh-<baked>/` | `service.sh bootstrap` | runtime adapter（bind 进容器） |
 | `/data/local/dsh/active` | `service.sh bootstrap` | `service.sh start` / `status` |
+| `/data/local/dsh/workspace/` | `service.sh start`（`rt_prepare_dirs` 建，0700） | 容器 `/home/workspace`（bind rw）；DSH 的默认工作区落在里面（ADR-031） |
 
 ## 7. 空间与失败语义
 

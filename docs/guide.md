@@ -231,7 +231,7 @@ DSH-Chroot/                         # 仓库名；模块 id 是 Zodiac-Quill-Sag
 │   ├── baseline.md                 # 基线定义 + libc 依赖审计 + manifest 规范
 │   ├── projects.md                 # 涉及项目清单（用 / 不用 / 备选）
 │   ├── pitfalls.md                 # 反例集：弯路 23 条 + 进阶 10 条（A20 mksh 方言；A21 semver 编码；A22 占位符；A23 install.sh legacy）
-│   ├── decisions.md                # 决策记录 ADR-001 ~ ADR-030
+│   ├── decisions.md                # 决策记录 ADR-001 ~ ADR-031
 │   ├── threat-model.md             # 威胁模型（资产/对手/边界/对账/不设防声明）
 │   ├── recovery.md                 # 刷机前证据与回滚预案（ARB / 增量包 / 抽分区）
 │   ├── versioning.md               # 版本号与 module.prop 规范

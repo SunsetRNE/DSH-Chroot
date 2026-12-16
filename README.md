@@ -25,6 +25,8 @@
 
 设计原则只有一条：**只依赖窄接口，让下面每一层都可替换** —— DSH 换版本、容器运行时换实现、内核被 OTA 覆盖回退，壳都不用重写。
 
+工作区是独立的第三个宿主目录：`/data/local/dsh/workspace`（0700），bind 进容器 `/home/workspace`，DSH 以它为运行目录启动，默认工作区落在 `/home/workspace/Documents/deepseek-harness/default-workspace`。工作环境崩了，删掉重建即可 —— 本体（`base/`，只读）与 DSH 数据（`data/.dsh`）都不动。
+
 ## 这**不是**什么（读之前先对齐预期）
 
 | 看着像 | 实际是 | 原因 |

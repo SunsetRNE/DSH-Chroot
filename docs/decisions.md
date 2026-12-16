@@ -1510,6 +1510,8 @@ ADR-016 里的 `shared` / `inbox` / `log` / `agents` / `/mnt/public` **暂不挂
 > 壳现在会**核查并报出来**（`status` 的 `mounts` 行、`diag` 的 `E-L1C-MNT-002`），但**不替用户卸载** ——
 > 暴露面按「存在」记账（threat-model §6.2），处置仍是 `chroot-distro android-bind disable`。
 
+> **2026-12-17 扩容**：加挂第 7 条 `workspace`（rw，宿主 `$DSH_ROOT/workspace` → 容器 `/home/workspace`），理由与做法见 [ADR-031](#adr-031-工作区挂载第三个宿主目录与默认工作区)。
+
 ### 决定 D：只读**必须验**，验不过要喊出来
 
 `mount` 的返回值不可信（见上表）。所以 `rt_make_ro` 挂完读 `/proc/mounts` 的 flags：
@@ -1651,3 +1653,52 @@ ADR-021/022（凭据分层、token 不进日志）· ADR-028（P1/P2 共用窄�
 
 ADR-029（退出码 `60` 的语义来源、`layers-rw` 记账）· ADR-013 / ADR-024（`30` = 缺件）·
 ADR-025（`50` = 版本闸门）· [pitfalls A18](./pitfalls.md)（`/data` 的 `nosuid,nodev`）
+
+## ADR-031 工作区挂载：第三个宿主目录与默认工作区  ← **本次决定**
+
+- **背景**：到 ADR-029 为止，容器只有两类宿主目录 —— `base/`（本体，只读）与 `data/.dsh`（DSH 数据）。DSH 的会话工作文件没有落点：
+  壳起 dsh 时 cwd 是容器的 `/`，而 DSH 的默认工作区要的是 `<Documents>/deepseek-harness/default-workspace`，
+  Linux 上 `<Documents>` 取自 `xdg-user-dir DOCUMENTS` —— 精简 rootfs 里没有这个命令（读源码确认：
+  `dsh-api-workspace-controller` 的 `defaultWorkspaceDirectory()`，拿不到就抛 `system Documents directory is unavailable`）。
+  2026-12-17 用户定下三层各管各的：**本体只读 · DSH 数据 · 工作环境**，「工作环境崩溃，不影响其本体」。
+
+### 决定 A：宿主 `/data/local/dsh/workspace`（0700）bind rw 到容器 `/home/workspace`
+
+- 挂载表从 6 条扩到 7 条（ADR-029 决定 C 的「按功能落地再加」）。宿主目录与 `data/.dsh` 一样钉 700：
+  工作文件不是公共目录 —— 能进 `/data/local` 的应用不该能读它，更不该能整个换掉。
+- rootfs 里的挂载点 `<rootfs>/home/workspace` 同样 700；`/home` 本来就在（Ubuntu rootfs 自带 755）不碰，是壳顺手建的才钉回 755。
+- 停容器时与其它挂载一起卸；`rt_foreign_mounts` 认识它（不算「壳没登记的挂载」）。
+- 删掉宿主目录不影响本体与 DSH 数据：下次 `start` 由 `rt_prepare_dirs` 重建。
+
+### 决定 B：dsh 以 `/home/workspace` 为运行目录启动
+
+DSH 以运行命令时所在的目录作为默认 workspace 根。启动命令行在容器里的 `/bin/sh` 先 `cd /home/workspace` 再 `exec` dsh
+（pid 不变，`run/dsh.pid` 的身份校验不受影响）；不用 `env -C`，那取决于 rootfs 里 coreutils 的版本。
+
+### 决定 C：默认工作区用 DSH 原生形态，靠 `--patch` overlay 指路
+
+- 默认工作区仍是 DSH 原生的 `<Documents>/deepseek-harness/default-workspace`，只是把 `<Documents>` 钉到 `/home/workspace/Documents`：
+  落在 `/home/workspace/Documents/deepseek-harness/default-workspace`。
+- 做法：壳每次 `start` 写 `<rootfs>/etc/dsh-chroot/workspace.patch.yml`（0644，模块域，容器里可读），启动命令行加
+  `--patch /etc/dsh-chroot/workspace.patch.yml`。overlay 只有一行：`- id: workspace-controller` + `config.documentsDirectory`，
+  替换 web bundle 里那一行的 config（那一行原本没有别的 config）。
+- 为什么是 overlay 而不是写 `$DSH_HOME`：不写用户数据；profile 的 `cordis.patch.yml` 会被 Web 编辑器改写，home patch 会被用户的
+  tweak 覆盖，overlay 是模块自己的、最外的一层。写不进去就不起（exit 60）—— 少了这个文件，容器里的 dsh 会直接报错。
+- `--patch` 是启动器自己的 flag，必须排在应用参数之前（启动器把第一个不认识的 token 当作应用参数的开始）。
+
+### 代价（明码标价）
+
+1. 挂载面 +1：容器里的 root 能写 `/home/workspace`，也就是宿主 `/data/local/dsh/workspace`。它本来就是给 DSH 写工作文件的。
+2. overlay 钉的是 web bundle 里 `workspace-controller` 这一行的 **id**。上游改名的话 dsh 只在 stderr 告警、照常启动，
+   默认工作区会退回到「找不到 Documents」—— 契约测试 11i 锁住 id 与文件内容，真机验证用 `--dump-config` 复核。
+3. rootfs 里多了 `/etc/dsh-chroot/workspace.patch.yml`（壳每次启动重写）。
+
+### 重审触发
+
+- 工作区要按项目分目录 / 要多个工作区 → 挂载表与 overlay 一起改；
+- 上游给 `documentsDirectory` 之外的配置方式，或 `workspace-controller` 改名 → 决定 C 重写；
+- 要让用户能改默认工作区位置 → overlay 改成「没有才写」（现在是无条件重写）。
+
+### 相关
+
+ADR-029（挂载表、退出码 60）· ADR-009（只读版本层）· ADR-021/022（token 不进日志）。
