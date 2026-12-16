@@ -592,6 +592,10 @@ rt_prepare_dirs() { # $1=rootfs
     mkdir -p "$DSH_HOME_HOST" 2>/dev/null || true
     chmod 700 "$DSH_ROOT/data" "$DSH_HOME_HOST" 2>/dev/null || true
     mkdir -p "$_pd$RT_NODE" "$_pd$RT_DSH" "$_pd$RT_HOME_IN" "$_pd/proc" 2>/dev/null || true
+    # rootfs 里的挂载点同样是 umask 0 下 mkdir -p 出来的 777：容器里任何用户都能往 /opt/dsh 下面塞东西、
+    # 把挂载点本身换掉，而层是 bind 进来给 root 跑的。/opt/dsh 三个钉 755，DSH_HOME 的挂载点跟宿主侧一样 700。
+    chmod 755 "$_pd$RT_ROOT" "$_pd$RT_NODE" "$_pd$RT_DSH" 2>/dev/null || true
+    chmod 700 "$_pd$RT_HOME_IN" 2>/dev/null || true
 }
 
 rt_real_start() {

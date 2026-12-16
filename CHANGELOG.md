@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.31.3（未发布）
+
+- **rootfs 里的挂载点目录不再是 777** —— `/opt/dsh`、`/opt/dsh/node`、`/opt/dsh/current`、`/root/.dsh` 由壳在 umask 0 下 `mkdir -p` 建成 777。现在起容器前钉住：`/opt/dsh` 三个 755，`/root/.dsh` 700（与宿主侧一致）。契约测试 11h 一并覆盖。
+
 ## v1.0.30.3（未发布）
 
 - **`DSH_ROOT/data` 不再是 777** —— 壳在 umask 0 下 `mkdir -p data/.dsh`，只把 `.dsh` 钉成 700，中间目录 `data` 落成 777：能进 `/data/local` 的任何应用都能把 `.dsh` 整个改名换掉（改名只看父目录的写权限），壳随后把它 bind 进容器给 root 跑。现在起容器前 `data/` 与 `.dsh` 一起钉成 700，已有的 777 也会被收紧。契约测试 11h（133 → 135）。

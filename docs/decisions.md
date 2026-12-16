@@ -561,7 +561,7 @@ dsh-ctl upgrade <ver>   # 手动抬升 DSH：唯一推荐入口（“0 插件更
 
 ```
 宿主                                        容器内           用途
-/data/local/dsh/data/.dsh      bind rw →   /root/.dsh       DSH_HOME（手改后须 fix-owner）
+/data/local/dsh/data/.dsh      bind rw →   /root/.dsh       DSH_HOME（data/ 与 .dsh 都是 0700；手改后须 fix-owner）
 /data/local/dsh/shared         bind rw →   /mnt/shared      人与容器共享（MT 常来）
 /data/local/dsh/inbox          bind rw →   /mnt/inbox       投递（dsh-ctl install 消费）
 /data/local/dsh/log            bind rw →   /var/log/dsh     运维日志（ADR-014；MT 只读看）
@@ -1483,6 +1483,9 @@ DSHA 的虚拟屏用手握手的**令牌**：
 <rootfs>/opt/dsh/current   ← base/dsh-<ver> (bind ro)
 <rootfs>/root/.dsh         ← $DSH_ROOT/data/.dsh (bind rw, 0700)   ← DSH_HOME
 ```
+
+挂载点目录由壳在起容器前建好并钉住权限：`/opt/dsh`、`/opt/dsh/node`、`/opt/dsh/current` 是 0755，`/root/.dsh` 是 0700。
+壳跑在 umask 0 下（开机钩子、root shell），裸 `mkdir -p` 落成 777（真机 2026-12-17 实测）。
 
 只读层给**程序**，可写卷给**数据**（ADR-009 的同一条思路）。PATH 只加 `/opt/dsh/node/bin`，不注入别的东西。
 
