@@ -15,22 +15,22 @@
 | `chroot-distro/SOURCE.json` | 来源、版本、脚本 sha256、zip sha256 | — |
 | `dsh/dsh-0.3.0-rc.2.tgz` | npm 包原始 tarball（5.85 MB） | MIT |
 | `dsh/package/` | 解包后的 `@deepseek-ai/dsh` 本体（837 个文件，其中 796 个在 `docs/`） | MIT |
-| `dsh/npm-shrinkwrap.json` | 已验证安装树的依赖记录：616 个包的精确版本 + integrity（**仍是 0.2.1-rc.4 的树**，待重做；不是 drop-in `npm ci`） | — |
-| `dsh/tree.sha256` | 组装后的 DSH 层逐文件清单（68,198 项：路径 / 权限 / sha256；**仍是 0.2.1-rc.4 的树**，待重做） | — |
-| `dsh/SOURCE.json` | registry / upstream tag / commit / 各文件哈希；`tree_baseline_version` 不等于 `version` = 安装树基准待重做 | — |
+| `dsh/npm-shrinkwrap.json` | 已验证安装树的依赖记录：665 个包的精确版本 + integrity（0.3.0-rc.2 的树，2026-12-16 重做；不是 drop-in `npm ci`） | — |
+| `dsh/tree.sha256` | 组装后的 DSH 层逐文件清单（48,482 项：路径 / 权限 / sha256；0.3.0-rc.2 的树，2026-12-16 重做） | — |
+| `dsh/SOURCE.json` | registry / upstream tag / commit / 各文件哈希；`tree_baseline_version` = `version` | — |
 
-## 为什么没有把 `node_modules`（0.2.1-rc.4 的树 752 MB）提交进来
+## 为什么没有把 `node_modules`（0.3.0-rc.2 的树 835 MiB）提交进来
 
 GitHub 单文件上限 100 MB，几百 MB 的树既不该进 git，也不该每次构建重新赌一遍上游。
 真正的基准线由三件东西组成：
 
 1. `dsh-0.3.0-rc.2.tgz` —— 根包的字节（5.85 MB）；
-2. `npm-shrinkwrap.json` —— 616 个依赖的**精确版本 + integrity**（从已验证的安装树
+2. `npm-shrinkwrap.json` —— 665 个依赖的**精确版本 + integrity**（从已验证的安装树
    `npm shrinkwrap` 生成；它是记录，不是 drop-in `npm ci`）；
-3. `tree.sha256` —— 组装后的层逐文件哈希（68,198 项），任何“装出来不一样”都会被抓到。
+3. `tree.sha256` —— 组装后的层逐文件哈希（48,482 项），任何"装出来不一样"都会被抓到。
 
-> ⚠️ 2、3 两件目前仍是 **0.2.1-rc.4** 的安装树（见 `SOURCE.json` 的 `tree_baseline_version` /
-> `tree_pending`）。0.3.0-rc.2 的安装树要在烘焙容器里重做并整组替换，`vendor-check.py` 会对此打印提醒。
+> 2、3 两件已于 2026-12-16 换成 **0.3.0-rc.2** 的安装树（`tools/bake.sh`：两次独立安装树哈希相同后才产出；
+> `SOURCE.json` 的 `tree_baseline_version` = `version`）。
 
 重建方式是用**本仓库 node 层的 npm** 做一次全局安装（`npm install -g --prefix <stage>
 --allow-scripts=… @deepseek-ai/dsh@0.3.0-rc.2`，`--allow-scripts` 清单见 `SOURCE.json` 的 `install`），
@@ -65,7 +65,7 @@ GitHub 单文件上限 100 MB，几百 MB 的树既不该进 git，也不该每�
 
 ```bash
 python3 tools/vendor-check.py                       # 仓库内文件哈希
-python3 tools/vendor-check.py --stage build/stage-dsh-clean/dsh   # 已组装树 vs tree.sha256
+python3 tools/vendor-check.py --stage build/bake/stage-dsh/dsh      # 已组装树 vs tree.sha256
 ```
 
 `tree.sha256` 的行格式：

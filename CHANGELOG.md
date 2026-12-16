@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.0.23.3（未发布）
+
+- **payload 两层重烘（台账 `seq=3`）+ 安装树基准重做** —— 抬基线后 `manifest.layers` 一直是 `REPLACE_ME`，发布模式的生成器拒绝出包。新增 `tools/bake.sh` 与 `.github/workflows/bake.yml`（arm64 托管机、手动触发、产物只传 artifact）：node 层取 Node 26.15.0 官方 `linux-arm64` tarball（sha256 `9e5b85bc…fd30af`）+ pnpm 11.28.5（integrity 钉死）；dsh 层做两次独立 `npm install -g`，48,482 项树清单逐字节相同才当基线。产物：`node-26.15.0.tar.gz` 65.5 MiB（sha256 `ab5b8588…`）· `dsh-0.3.0-rc.2.tar.gz` 215.6 MiB（sha256 `2c32318d…`，665 包）· `vendor/dsh` 的 shrinkwrap / `tree.sha256` / `SOURCE.json` 整组换成 0.3.0-rc.2 的树。烘焙机宿主路径冒烟：`dsh --version` = 0.3.0-rc.2 · node-pty 起 PTY · sdk 握手 1382 ms。**真机容器内复验待做**。
+
 ## v1.0.22.3（未发布）
 
 - **`run/bootstrap.json` 显式 600** —— 开机钩子跑在 umask 0 下，真机实测 `bootstrap.json` 落成 666（任何能进 `run/` 的进程都能改它报的状态）。`boot_write` 改为 umask 077 写入再 `chmod 600`，和 `run/dsh.json`（含 token，显式 600）一个规矩；上一版留下的 666 旧文件再写一次即收紧。契约测试 6.6（3 条）

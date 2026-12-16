@@ -72,10 +72,17 @@ python3 tools/build-payload.py --selftest        # 两层各自：确定性 + �
 | node | `node-24.21.0.tar.gz` | 60.4 MiB | 227 MiB | Node 官方 tarball + pnpm 11.28.5 |
 | dsh | `dsh-0.2.1-rc.4.tar.gz` | 153.7 MiB | 752 MiB | 68,143 条目（干净 `npm i -g` 树 + `bin/dsh` wrapper） |
 
-> **台账 `seq=3`（2026-12-16，DSH 0.3.0-rc.2 + Node 26.15.0）的两层尚未重烘**：`node-26.15.0.tar.gz` 与
-> `dsh-0.3.0-rc.2.tar.gz` 烘好后，把 sha256 填回 `manifest.layers`（现在是 `REPLACE_ME`，发布模式的生成器会拒绝）。
+**当前基线（台账 `seq=3`，2026-12-16 由 `tools/bake.sh` 烘）**：
 
-node 层独立重建两次字节相同；dsh 层同样做了两次独立 `npm i -g`（2026-10-28：rc.4，68,198 项树清单逐字节相同），tar 由该树确定性构建。
+| 层 | 归档 | 压缩后 | 解压后 | 内容 |
+|---|---|---|---|---|
+| node | `node-26.15.0.tar.gz` | 65.5 MiB | 243 MiB | Node 26.15.0 官方 tarball（npm 11.21.3）+ pnpm 11.28.5 |
+| dsh | `dsh-0.3.0-rc.2.tar.gz` | 215.6 MiB | 738 MiB | 48,487 条目（665 包的干净 `npm i -g` 树 + `bin/dsh` wrapper） |
+
+dsh 层做了两次独立 `npm i -g`，48,482 项树清单逐字节相同（aggregate `24a049d9…`），tar 由该树确定性构建；
+node 层的 tarball sha256 与 pnpm 的 integrity 都在烘焙脚本里钉死。两层的 sha256 已填回 `manifest.layers`。
+
+> 上一版（`seq=2`）的记录：node 层独立重建两次字节相同；dsh 层同样做了两次独立 `npm i -g`（2026-10-28：rc.4，68,198 项树清单逐字节相同）。
 
 > **2026-10-29 重烘**（同一 `baked`、同一输入、默认 epoch）：两层压缩后尺寸与上表一致（60.43 / 153.7 MiB），
 > **sha256 与旧值不同**——差异来自压缩器（zlib 版本）。运行时层哈希校验尚未接线（[module](./module.md)），
@@ -129,7 +136,7 @@ node 层独立重建两次字节相同；dsh 层同样做了两次独立 `npm i 
 | pnpm | **11.28.5** | 不变（npm registry，sha512 `SEVj0wtM…Nng==`） |
 
 开发容器里是 Node 24.19.0 / pnpm 10.34.5（DSHA 自带）—— 那是**验证环境**，不是烘焙值。
-`node-pty` 的 `linux-arm64` 预编译在 Node 24.21.0 上已实测可 `pty.spawn`；**Node 26.15.0 上待实测**（§6 的四件事之一）。
+`node-pty` 的 `linux-arm64` 预编译在 Node 24.21.0 上已实测可 `pty.spawn`；**Node 26.15.0 上已于 2026-12-16 在烘焙机（arm64 Ubuntu 24.04，宿主路径）实测通过**，真机容器内待复验（docs/baseline.md §6）。
 
 **仍不包含**：
 
