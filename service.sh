@@ -468,6 +468,10 @@ rt_mounts_up() { # $1=rootfs
 # 启动行搬运工：只把含 http://127.0.0.1: 的那一行写到结果 fifo，然后把剩余输出吸干。
 # 吸干是为了不让 dsh 的下一次写撞 EPIPE；全程不落盘 —— token 不进任何文件（ADR-022）。
 rt_reader() { # $1=数据 fifo $2=结果 fifo
+    # 先把自己和调用者切开：0–2 换成 /dev/null。必须用 exec —— 调用点上写 `</dev/null >/dev/null 2>&1`
+    # 只改 0–2，mksh 为了事后还原会把原来的 stdout/stderr 另存在高位 fd；reader 活得和 dsh 一样久，
+    # 那两份副本就一直攥着 `$(dsh-ctl start)` 的管道写端，调用者永远等不到 EOF（2026-12-16 真机实测）。
+    exec </dev/null >/dev/null 2>&1
     exec 3<"$1" || exit 1
     while IFS= read -r _l <&3; do
         case $_l in
@@ -573,10 +577,9 @@ rt_real_start() {
         HOME=/root DSH_HOME="$RT_HOME_IN" TMPDIR=/tmp SHELL=/bin/bash LANG=C.UTF-8 TERM=xterm-256color \
         "$RT_DSH/bin/$RT_CMD" "$RT_PROFILE" --port "$RT_PORT" --no-open --host 127.0.0.1 \
         </dev/null >"$RUN_DIR/.boot.fifo" 2>>"$_dshlog" &
-    # 必须切断继承来的 fd：否则这个后台 reader 会一直占着调用者的 stdout，
-    # 让 `dsh-ctl start | tail` / `$(dsh-ctl start)` 这类用法永远等不到 EOF。
-    # （2026-10-29 实测踩到：命令"卡死"，其实 start 早已返回，是管道没关。）
-    rt_reader "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" </dev/null >/dev/null 2>&1 &
+    # reader 自己用 exec 切到 /dev/null（见 rt_reader）。调用点不能再带重定向：mksh 会把调用者的
+    # stdout/stderr 另存一份给 reader 攥着，`$(dsh-ctl start)` 就永远等不到 EOF（2026-12-16 真机实测）。
+    rt_reader "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" &
     RT_READER_PID=$!
 
     _line=$(timeout "$RT_READY_TIMEOUT" sh -c 'IFS= read -r l <"$1" && printf "%s" "$l"' sh "$RUN_DIR/.boot.res" 2>/dev/null)

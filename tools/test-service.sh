@@ -648,6 +648,60 @@ if [ "$_line" = 'dsh web: http://127.0.0.1:45017/?token=abc' ] && _gone "$_rp"; 
 else
     _no "正常路径不对" "line='$_line' reader_gone=$(_gone "$_rp" && echo yes || echo no)"; kill "$_rp" 2>/dev/null
 fi
+# (d) 长命写端 + 调用者要读到 EOF：reader 不许攥着调用者的管道。
+#     真机 2026-12-16：调用点的 `</dev/null >/dev/null 2>&1` 让 mksh 把调用者的 stdout/stderr
+#     另存在高位 fd；写端不关 reader 就不退，`$(dsh-ctl start)` 于是永远等不到 EOF。
+#     照真机的形状搭：执行者是独立进程，stdout 是调用者（$( )）的管道，它用 service.sh 里
+#     那一行调用起 reader。写端由本测试自己握着（fd 5，不传给执行者），reader 一直活着；
+#     执行者退出后，调用者必须马上拿到 EOF。
+#     三种走样都会红：调用点带重定向、rt_reader 里没有 exec、两者都缺。
+#     每一步都有界：攥住管道时最多多等 3 秒，收掉写端后一定放得开。
+mkdir -p "$T/d4"
+mkfifo "$T/d4/.boot.fifo" "$T/d4/.boot.res"
+rm -f "$T/d4.cap" "$T/d4.out"
+exec 5<>"$T/d4/.boot.fifo"
+sed -n 's/^    \(rt_reader "\$RUN_DIR\/\.boot\.fifo" "\$RUN_DIR\/\.boot\.res".*&\)$/\1/p' "$SVC" >"$T/d4-call.sh"
+cat >"$T/d4.sh" <<'EOF'
+. "$1/reader.sh"
+RUN_DIR=$1/d4
+. "$1/d4-call.sh"
+_rp=$!
+_l=$(timeout 5 sh -c 'IFS= read -r l <"$1" && printf "%s" "$l"' sh "$1/d4/.boot.res" 2>/dev/null)
+printf '%s\n%s\n' "$_l" "$_rp" >"$1/d4/d4.cap"
+EOF
+(
+    exec 5>&-
+    _cap=$("$SH_BIN" "$T/d4.sh" "$T" 2>&1)
+    printf '%s' "$_cap" >"$T/d4.out"
+) &
+_b=$!
+printf 'dsh web: http://127.0.0.1:45017/?token=abc\n' >&5
+# 等执行者把结果写出来（它写完就退出）
+_i=0
+while [ "$_i" -lt 60 ] && [ ! -s "$T/d4/d4.cap" ]; do sleep 0.1 2>/dev/null || sleep 1; _i=$((_i + 1)); done
+# 再给调用者 3 秒：reader 攥着管道时它回不来
+_i=0
+while [ "$_i" -lt 30 ] && kill -0 "$_b" 2>/dev/null; do sleep 0.1 2>/dev/null || sleep 1; _i=$((_i + 1)); done
+_returned=no
+kill -0 "$_b" 2>/dev/null || _returned=yes
+_l=$(sed -n 1p "$T/d4/d4.cap" 2>/dev/null)
+_rp=$(sed -n 2p "$T/d4/d4.cap" 2>/dev/null)
+exec 5>&- # 收掉写端：reader 读到 EOF 退出，放开它可能攥着的管道
+_i=0
+while [ "$_i" -lt 50 ] && kill -0 "$_b" 2>/dev/null; do sleep 0.1 2>/dev/null || sleep 1; _i=$((_i + 1)); done
+kill "$_b" 2>/dev/null || true
+[ -n "$_rp" ] && kill "$_rp" 2>/dev/null
+if [ "$_l" = 'dsh web: http://127.0.0.1:45017/?token=abc' ] && [ "$_returned" = yes ]; then
+    _ok "长命写端：reader 活着时调用者就拿到 EOF"
+else
+    _no "长命写端：调用者等不到 EOF" "line='$_l' returned=$_returned out='$(cat "$T/d4.out" 2>/dev/null)'"
+fi
+# 调用点不带重定向（切断 fd 的活儿在 rt_reader 里；带了就等于把调用者的管道又存一份）
+if grep -q '^    rt_reader "\$RUN_DIR/\.boot\.fifo" "\$RUN_DIR/\.boot\.res" &$' "$SVC"; then
+    _ok "调用点不带重定向"
+else
+    _no "调用点带了重定向" "$(grep -n 'rt_reader "\$RUN_DIR' "$SVC")"
+fi
 # rt_fail 真的调用了收尾（静态检查：函数体里有 rt_reader_stop）
 if sed -n '/^rt_fail()/,/^}/p' "$SVC" | grep -q 'rt_reader_stop'; then
     _ok "rt_fail 会先收 reader"
