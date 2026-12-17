@@ -172,7 +172,7 @@ inbox 里**只有** ssh 层（node / dsh 的 tarball 装完就删了）时：已
 | libatomic.so.1 | 随 Ubuntu 24.04 的 `libatomic1`（gcc-14） | 烘焙机 apt 包原样拷进 node 层 `lib/`；Node 26 需要它而精简 rootfs 没有；GPL-3.0-or-later + GCC Runtime Library Exception 3.1（[NOTICE](../NOTICE)） |
 | dropbear / dropbearkey | **2022.83-4**（Ubuntu 24.04 arm64 的 `dropbear-bin`） | `pool/universe/d/dropbear/dropbear-bin_2022.83-4_arm64.deb`，sha256 `db7bed0c…9f9f26`；ssh 层 `bin/`（[NOTICE](../NOTICE)） |
 | sftp-server | **1:9.6p1-3ubuntu13.20**（`openssh-sftp-server`） | `pool/main/o/openssh/openssh-sftp-server_9.6p1-3ubuntu13.20_arm64.deb`，sha256 `22040890…1d2da`；ssh 层 `bin/` |
-| libtomcrypt.so.1 / libtommath.so.1 | **1.18.2+dfsg-7build1** / **1.2.1-2build1** | `pool/universe/libt/libtomcrypt/…`、`pool/universe/libt/libtommath/…`，sha256 `2990082a…d94b5` / `614cbc90…65e2757`；ssh 层 `lib/` |
+| libtomcrypt.so.1 / libtommath.so.1 | **1.18.2+dfsg-7build1** / **1.2.1-2build1** | `pool/universe/libt/libtomcrypt/…`、`pool/main/libt/libtommath/…`，sha256 `2990082a…d94b5` / `614cbc90…65e2757`；ssh 层 `lib/` |
 
 ssh 层四个包的完整 URL + sha256 钉在 `tools/bake.sh` 的 `SSH_DEBS` 表里（下载后 `sha256sum -c` 不过就停）。
 
