@@ -349,8 +349,9 @@ def check_examples(env, dsh, version, seq, baked, template_path, prop_path, modu
         problems.append("manifest 模板的 recommended 与 baseline/dsh.env 不一致")
     layers = tpl.get("layers", {})
     want_layers = {"base/node", "base/dsh-" + baked}
-    if set(layers) != want_layers:
-        problems.append("manifest 模板的 layers 键 %s 与 baked %s 不对应（应为 %s）"
+    # base/ssh 是可选层（ADR-033）的哈希：可以带、也可以不带；别的键不行，缺必需键也不行
+    if set(layers) - {"base/ssh"} != want_layers:
+        problems.append("manifest 模板的 layers 键 %s 与 baked %s 不对应（应为 %s，可另带可选的 base/ssh）"
                         % (sorted(layers), baked, sorted(want_layers)))
     return problems
 

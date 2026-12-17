@@ -415,6 +415,146 @@ run_has "恢复后幂等 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
 rm -rf "$PKG6" 2>/dev/null || true
 
 echo
+echo "== 6.2) ssh 层是可选的：inbox 里有就按同一套校验链装（版本 + 哈希都对得上才复用），没有就不算缺件 =="
+# ADR-033：sshd 单独一层（dropbear + sftp-server + 两个 libtom*）。老设备上没有这一层，DSH 照常跑。
+T11=$(mktemp -d /tmp/dsh-sshboot.XXXXXX)
+PKG11=$(mktemp -d /tmp/dsh-sshpkg.XXXXXX)
+PKG11B=$(mktemp -d /tmp/dsh-sshpkgb.XXXXXX)
+PKG11C=$(mktemp -d /tmp/dsh-sshpkgc.XXXXXX)
+ssh_layer() { # $1=outdir $2=版本 $3=多余文件的内容（用来换一个哈希）
+    _sl=$(mktemp -d)
+    mkdir -p "$_sl/bin" "$_sl/lib"
+    for _f in bin/dropbear bin/dropbearkey; do printf '#!/bin/sh\necho stub\n' >"$_sl/$_f"; chmod +x "$_sl/$_f"; done
+    printf 'stub\n' >"$_sl/bin/sftp-server"
+    printf 'stub\n' >"$_sl/lib/libtomcrypt.so.1"; printf 'stub\n' >"$_sl/lib/libtommath.so.1"
+    printf '{"schema":1,"layer":"ssh","created_at":1704067200,"version":"%s"}\n' "$2" >"$_sl/ssh.meta.json"
+    [ -n "${3:-}" ] && printf '%s\n' "$3" >"$_sl/EXTRA"
+    (cd "$_sl" && tar -czf "$1/ssh-$2.tar.gz" .)
+    printf '{"schema":1,"layer":"ssh","version":"%s","sha256":"%s"}\n' "$2" "$(sha256sum "$1/ssh-$2.tar.gz" | cut -d' ' -f1)" >"$1/ssh.json"
+    rm -rf "$_sl"
+}
+_ssh_sha_of() { sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p' "$T11/base/ssh/.layer" 2>/dev/null; }
+B11() { DSH_ROOT="$T11" sh "$SVC" bootstrap --offline 2>&1; }
+make_layer node 24.19.0 "$PKG11"; make_layer dsh 0.2.0-rc.2 "$PKG11"
+ssh_layer "$PKG11" 1.0.0 ""; ssh_layer "$PKG11B" 1.0.0 "另一个内容"; ssh_layer "$PKG11C" 1.0.0 "第三个内容"
+printf '{"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2"}\n' >"$T11/manifest.json"
+for _f in node-24.19.0.tar.gz node.json dsh-0.2.0-rc.2.tar.gz dsh.json; do
+    DSH_ROOT="$T11" sh "$SVC" install "$PKG11/$_f" >/dev/null 2>&1
+done
+# (a) 没有 ssh 层：照常自举成功，明说 sshd 不会起
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q 'sshd 不会起' && [ ! -e "$T11/base/ssh" ]; then
+    _ok "inbox 里没有 ssh 层：bootstrap 照样 0，base/ssh 不建"
+else
+    _no "没有 ssh 层时自举不对" "rc=$_rc: $_out"
+fi
+# (b) 投递 ssh 层（tarball + 旁挂清单）：装上，.layer 记版本与 sha256
+DSH_ROOT="$T11" sh "$SVC" install "$PKG11/ssh-1.0.0.tar.gz" >/dev/null 2>&1
+DSH_ROOT="$T11" sh "$SVC" install "$PKG11/ssh.json" >/dev/null 2>&1
+_sha_a=$(sha256sum "$PKG11/ssh-1.0.0.tar.gz" | cut -d' ' -f1)
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 0 ] && [ -x "$T11/base/ssh/bin/dropbear" ] && [ "$(_ssh_sha_of)" = "$_sha_a" ] \
+   && [ "$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$T11/base/ssh/.layer")" = "1.0.0" ] \
+   && printf '%s' "$_out" | grep -q 'ssh=1.0.0'; then
+    _ok "投递 ssh 层后：装进 base/ssh，.layer 记版本与 sha256"
+else
+    _no "ssh 层没装上" "rc=$_rc: $_out"
+fi
+# (c) 再自举：inbox 与已装一致 → already-ready（10）
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 10 ]; then _ok "再自举：already-ready（10）"; else _no "再自举不是 10" "rc=$_rc: $_out"; fi
+# (d) 同版本、不同哈希 → 重装（与 Node 层同一个规矩）
+DSH_ROOT="$T11" sh "$SVC" install "$PKG11B/ssh-1.0.0.tar.gz" >/dev/null 2>&1
+DSH_ROOT="$T11" sh "$SVC" install "$PKG11B/ssh.json" >/dev/null 2>&1
+_sha_b=$(sha256sum "$PKG11B/ssh-1.0.0.tar.gz" | cut -d' ' -f1)
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$_sha_b" != "$_sha_a" ] && [ "$(_ssh_sha_of)" = "$_sha_b" ] && [ -f "$T11/base/ssh/EXTRA" ]; then
+    _ok "同版本、不同哈希：重装（.layer 换成新哈希，层里是新内容）"
+else
+    _no "同版本不同哈希没重装" "rc=$_rc a=$_sha_a b=$_sha_b: $_out"
+fi
+# (e) 旁挂清单的 sha256 对不上 → 30。tarball 得先换成没装过的那份（否则与已装层一致，直接 already-ready）
+DSH_ROOT="$T11" sh "$SVC" install "$PKG11C/ssh-1.0.0.tar.gz" >/dev/null 2>&1
+sed 's/"sha256":"[0-9a-f]*"/"sha256":"0000"/' "$PKG11C/ssh.json" >"$T11/inbox/ssh.json"
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 30 ] && printf '%s' "$_out" | grep -q 'ssh 层校验失败' && [ "$(_ssh_sha_of)" = "$_sha_b" ]; then
+    _ok "ssh 旁挂清单的 sha256 对不上 → 30，已装层没动"
+else
+    _no "ssh 旁挂清单对不上却没拒" "rc=$_rc: $_out"
+fi
+DSH_ROOT="$T11" sh "$SVC" install "$PKG11C/ssh.json" >/dev/null 2>&1
+_sha_c=$(sha256sum "$PKG11C/ssh-1.0.0.tar.gz" | cut -d' ' -f1)
+# (f) manifest.layers 写了 base/ssh：对不上 → 30；对得上 → 装上并明说一致；没写 → 跳过并明说
+printf '{"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2","layers":{"base/ssh":"deadbeef"}}\n' >"$T11/manifest.json"
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 30 ] && printf '%s' "$_out" | grep -q 'ssh 层与 manifest.layers 不符'; then
+    _ok "manifest.layers 的 base/ssh 对不上 → 30"
+else
+    _no "manifest.layers 的 base/ssh 对不上却没拒" "rc=$_rc: $_out"
+fi
+printf '{"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2","layers":{"base/ssh":"%s"}}\n' "$_sha_c" >"$T11/manifest.json"
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q 'ssh 层 sha256 与 manifest.layers 一致' && [ "$(_ssh_sha_of)" = "$_sha_c" ]; then
+    _ok "manifest.layers 的 base/ssh 对得上 → 0，装上并明说一致"
+else
+    _no "manifest.layers 的 base/ssh 对得上却没通过" "rc=$_rc: $_out"
+fi
+printf '{"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2"}\n' >"$T11/manifest.json"
+DSH_ROOT="$T11" sh "$SVC" install "$PKG11B/ssh-1.0.0.tar.gz" >/dev/null 2>&1
+DSH_ROOT="$T11" sh "$SVC" install "$PKG11B/ssh.json" >/dev/null 2>&1
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q '没有 base/ssh' && [ "$(_ssh_sha_of)" = "$_sha_b" ]; then
+    _ok "manifest.layers 里没有 base/ssh：跳过比对并明说，ssh 层照装"
+else
+    _no "manifest.layers 没有 base/ssh 时不对" "rc=$_rc: $_out"
+fi
+# (g) 装完把 tarball 拿走（省空间）：已装 ssh 层保留
+rm -f "$T11/inbox/ssh-1.0.0.tar.gz"
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 10 ] && [ -x "$T11/base/ssh/bin/dropbear" ]; then
+    _ok "inbox 里没有 ssh tarball：已装层保留，仍是 already-ready"
+else
+    _no "inbox 没有 ssh tarball 时不对" "rc=$_rc: $_out"
+fi
+# (h) 只剩 ssh 层（node / dsh 的 tarball 装完就删了）：node / dsh 一律不动，ssh 层单独装
+rm -f "$T11/inbox"/node-*.tar.gz "$T11/inbox"/dsh-*.tar.gz
+DSH_ROOT="$T11" sh "$SVC" install "$PKG11C/ssh-1.0.0.tar.gz" >/dev/null 2>&1
+DSH_ROOT="$T11" sh "$SVC" install "$PKG11C/ssh.json" >/dev/null 2>&1
+_nf=$(sha256sum "$T11/base/node/.layer" | cut -d' ' -f1)
+_df=$(sha256sum "$T11/base/dsh-0.2.0-rc.2/.layer" | cut -d' ' -f1)
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$(_ssh_sha_of)" = "$_sha_c" ] && [ "$(cat "$T11/base/ssh/EXTRA" 2>/dev/null)" = "第三个内容" ] \
+   && printf '%s' "$_out" | grep -q '只装了 ssh 层' \
+   && [ "$_nf" = "$(sha256sum "$T11/base/node/.layer" | cut -d' ' -f1)" ] \
+   && [ "$_df" = "$(sha256sum "$T11/base/dsh-0.2.0-rc.2/.layer" | cut -d' ' -f1)" ]; then
+    _ok "inbox 里只有 ssh 层：只装 ssh 层（0），node / dsh 两层没动"
+else
+    _no "inbox 里只有 ssh 层时不对" "rc=$_rc: $_out"
+fi
+# (i) 再自举：ssh 层与 inbox 一致、node / dsh 不在 inbox → 10
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 10 ]; then _ok "只有 ssh 层且已一致：already-ready（10）"; else _no "只有 ssh 层且已一致时不是 10" "rc=$_rc: $_out"; fi
+# (j) 只有 ssh 层、旁挂清单对不上 → 30；已装层与 bootstrap.json（node / dsh 的状态）都不动
+DSH_ROOT="$T11" sh "$SVC" install "$PKG11/ssh-1.0.0.tar.gz" >/dev/null 2>&1
+sed 's/"sha256":"[0-9a-f]*"/"sha256":"0000"/' "$PKG11/ssh.json" >"$T11/inbox/ssh.json"
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 30 ] && [ "$(_ssh_sha_of)" = "$_sha_c" ] \
+   && [ "$(sed -n 's/.*"state":"\([^"]*\)".*/\1/p' "$T11/run/bootstrap.json")" = "ready" ]; then
+    _ok "只有 ssh 层、旁挂清单对不上 → 30；已装层与 bootstrap.json 都没动"
+else
+    _no "只有 ssh 层时旁挂清单对不上却没拒" "rc=$_rc: $_out"
+fi
+# (k) 没就绪（bootstrap.json 不在）+ 只有 ssh 层 → 30 payload-missing（ssh 层不能顶替 node / dsh）
+rm -f "$T11/run/bootstrap.json"
+_out=$(B11); _rc=$?
+if [ "$_rc" -eq 30 ] && printf '%s' "$_out" | grep -q 'payload-missing' && [ "$(_ssh_sha_of)" = "$_sha_c" ]; then
+    _ok "没就绪 + 只有 ssh 层：payload-missing（30），ssh 层不顶替 node / dsh"
+else
+    _no "没就绪 + 只有 ssh 层时不对" "rc=$_rc: $_out"
+fi
+rm -rf "$T11" "$PKG11" "$PKG11B" "$PKG11C" 2>/dev/null || true
+
+echo
 echo "== 6.5) 幂等靠对账，不靠「一旦 ready 就永远回 10」"
 run_has "inbox 没变 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
 # 装完删 tarball 省空间：已装层保留，不算缺件
@@ -919,6 +1059,7 @@ sed -n '/^rt_prepare_dirs()/,/^}/p' "$SVC" >"$T7/dirs.sh"
     DSH_ROOT="$T7"; DSH_HOME_HOST="$T7/data/.dsh"; DSH_WS_HOST="$T7/workspace"   # 工作区本身见 11i
     RT_ROOT=/opt/dsh; RT_NODE=$RT_ROOT/node; RT_DSH=$RT_ROOT/current; RT_HOME_IN=/root/.dsh
     RT_WS_IN=/home/workspace; RT_WS_PATCH=/etc/dsh-chroot/workspace.patch.yml
+    ssh_ok() { return 1; }
     . "$T7/dirs.sh"
     rt_prepare_dirs "$T7/rootfs"
 ) >/dev/null 2>&1
@@ -954,6 +1095,8 @@ sed -n '/^rt_prepare_dirs()/,/^}/p;/^rt_workspace_patch()/,/^}/p;/^rt_foreign_mo
     DSH_ROOT="$T8/root"; DSH_HOME_HOST="$T8/root/data/.dsh"; DSH_WS_HOST="$T8/root/workspace"
     RT_ROOT=/opt/dsh; RT_NODE=$RT_ROOT/node; RT_DSH=$RT_ROOT/current; RT_HOME_IN=/root/.dsh
     RT_WS_IN=/home/workspace; RT_WS_PATCH=/etc/dsh-chroot/workspace.patch.yml
+    RT_SSH=$RT_ROOT/ssh; RT_SSH_STATE_IN=/root/.ssh
+    ssh_ok() { return 1; }
     . "$T8/ws.sh"
 
     # (a) rootfs 里没有 /home：壳建出来的 /home 钉 755，挂载点 700，宿主 workspace 700
@@ -1161,6 +1304,209 @@ else
     _no "抽不出容器里那段 sh" "inner=$_inner"
 fi
 rm -rf "$T10" 2>/dev/null || true
+
+echo
+echo "== 11l) ssh authorize：只收干净的公钥行，写进模块域的 authorized_keys（0600），重复的不重写 =="
+# ADR-033：应用首次启动生成密钥对，公钥用 `dsh-ctl ssh authorize <公钥文件>` 写进模块域。
+# 带 options（command=… 之类）的行、类型不认识的、base64 不合法的 —— 整份拒绝，一个字节都不写。
+T12=$(mktemp -d /tmp/dsh-sshauth.XXXXXX)
+K1="AAAAC3NzaC1lZDI1NTE5AAAAIGQ7Xk8V3v5m1cQ0Zq2Yl0hXyTgR6sPq9wBvN4dKfEoJ"
+K2="AAAAB3NzaC1yc2EAAAADAQABAAABgQDf7Yl0hXyTgR6sPq9wBvN4dKfEoJGQ7Xk8V3v5m1cQ0Zq2"
+AK="$T12/ssh/authorized_keys"
+A12() { DSH_ROOT="$T12" sh "$SVC" ssh authorize "$1" 2>&1; }
+printf 'ssh-ed25519 %s pixel-user0\n\n# 注释行\nssh-rsa %s backup-key\n' "$K1" "$K2" >"$T12/two.pub"
+_out=$(A12 "$T12/two.pub"); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$(wc -l <"$AK" 2>/dev/null | tr -d ' ')" = "2" ] \
+   && [ "$(_mode_of "$AK")" = "600" ] && [ "$(_mode_of "$T12/ssh")" = "700" ] \
+   && grep -q "^ssh-ed25519 $K1 pixel-user0\$" "$AK" && grep -q "^ssh-rsa $K2 backup-key\$" "$AK" \
+   && printf '%s' "$_out" | grep -q '新增 2 把'; then
+    _ok "两把干净的公钥：写进去了（2 行，文件 0600，目录 0700，注释保留）"
+else
+    _no "两把公钥没写对" "rc=$_rc: $_out；文件: $(cat "$AK" 2>/dev/null | tr '\n' '|')"
+fi
+_out=$(A12 "$T12/two.pub"); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$(wc -l <"$AK" | tr -d ' ')" = "2" ] && printf '%s' "$_out" | grep -q '新增 0 把'; then
+    _ok "同一份再授权一次：新增 0 把，不重复写"
+else
+    _no "重复授权写重了" "rc=$_rc: $_out"
+fi
+printf 'ssh-ed25519 %s a\nssh-ed25519 %s b\n' "$K1" "$K1" >"$T12/dup.pub"
+A12 "$T12/dup.pub" >/dev/null 2>&1
+if [ "$(wc -l <"$AK" | tr -d ' ')" = "2" ]; then
+    _ok "同一份文件里重复的同一把：只算一把"
+else
+    _no "文件内重复被写了两次" "$(cat "$AK" | tr '\n' '|')"
+fi
+_before=$(cat "$AK")
+_bad=0
+printf 'command="/bin/sh" ssh-ed25519 %s x\n' "$K1" >"$T12/opt.pub"; A12 "$T12/opt.pub" >/dev/null 2>&1 || _bad=$((_bad + 1))
+printf 'ssh-dss %s x\n' "$K1" >"$T12/dss.pub"; A12 "$T12/dss.pub" >/dev/null 2>&1 || _bad=$((_bad + 1))
+printf 'ssh-ed25519 not+base64! x\n' "$K1" >"$T12/b64.pub"; A12 "$T12/b64.pub" >/dev/null 2>&1 || _bad=$((_bad + 1))
+: >"$T12/empty.pub"; A12 "$T12/empty.pub" >/dev/null 2>&1 || _bad=$((_bad + 1))
+ln -s "$T12/two.pub" "$T12/link.pub"; A12 "$T12/link.pub" >/dev/null 2>&1 || _bad=$((_bad + 1))
+A12 "$T12/nope.pub" >/dev/null 2>&1 || _bad=$((_bad + 1))
+DSH_ROOT="$T12" sh "$SVC" ssh list >/dev/null 2>&1 || _bad=$((_bad + 1))
+if [ "$_bad" -eq 7 ] && [ "$(cat "$AK")" = "$_before" ]; then
+    _ok "带 options / 类型不认识 / base64 不合法 / 空文件 / 符号链接 / 不存在 / 别的子命令：7 种都拒，文件一个字节没动"
+else
+    _no "该拒的没拒全" "拒了 $_bad / 7 种；文件变了吗: $([ "$(cat "$AK")" = "$_before" ] && echo 没变 || echo 变了)"
+fi
+rm -rf "$T12" 2>/dev/null || true
+
+echo
+echo "== 11m) ssh 的接线（ADR-033）：层与状态目录的权限、只听 127.0.0.1、仅密钥、端口来自 manifest =="
+T13=$(mktemp -d /tmp/dsh-sshwire.XXXXXX)
+sed -n '/^rt_prepare_dirs()/,/^}/p;/^rt_runtime_opts()/,/^}/p;/^json_field()/,/^}/p;/^json_num()/,/^}/p' "$SVC" >"$T13/wire.sh"
+(
+    umask 000
+    DSH_ROOT="$T13/root"; DSH_HOME_HOST="$T13/root/data/.dsh"; DSH_WS_HOST="$T13/root/workspace"
+    SSH_STATE_DIR="$T13/root/ssh"
+    RT_ROOT=/opt/dsh; RT_NODE=$RT_ROOT/node; RT_DSH=$RT_ROOT/current; RT_HOME_IN=/root/.dsh
+    RT_WS_IN=/home/workspace; RT_SSH=$RT_ROOT/ssh; RT_SSH_STATE_IN=/root/.ssh
+    . "$T13/wire.sh"
+    # (a) 没装 ssh 层：什么都不建
+    ssh_ok() { return 1; }
+    rt_prepare_dirs "$T13/rf-none"
+    if [ ! -e "$T13/root/ssh" ] && [ ! -e "$T13/rf-none$RT_SSH" ] && [ ! -e "$T13/rf-none$RT_SSH_STATE_IN" ]; then
+        _ok "没装 ssh 层：模块域的 ssh 状态与两个挂载点都不建"
+    else
+        _no "没装 ssh 层却建了东西" "$(find "$T13/root/ssh" "$T13/rf-none" 2>/dev/null | tr '\n' ' ')"
+    fi
+    # (b) 装了：状态 700 / hostkeys 700 / 层挂载点 755 / /root/.ssh 700
+    ssh_ok() { return 0; }
+    rt_prepare_dirs "$T13/rf"
+    _bad=""
+    for _p in root/ssh:700 root/ssh/hostkeys:700 rf/opt/dsh/ssh:755 rf/root/.ssh:700; do
+        _want=${_p##*:}
+        _got=$(_mode_of "$T13/${_p%%:*}")
+        [ "$_got" = "$_want" ] || _bad="$_bad ${_p%%:*}=$_got(要 $_want)"
+    done
+    if [ -z "$_bad" ]; then
+        _ok "装了 ssh 层：模块域 ssh/ 与 hostkeys/ 700，层挂载点 755，/root/.ssh 700"
+    else
+        _no "ssh 目录权限" "不对:$_bad"
+    fi
+    # (c) 端口：manifest 的 runtime.ssh_port；0 / 越界 / 乱写都退回 22
+    MANIFEST_FILE="$T13/m1.json"; printf '{"runtime":{"port":0,"ssh_port":22022}}\n' >"$MANIFEST_FILE"
+    rt_runtime_opts; _p1=$RT_SSH_PORT
+    MANIFEST_FILE="$T13/m2.json"; printf '{"runtime":{"port":0,"ssh_port":0}}\n' >"$MANIFEST_FILE"
+    rt_runtime_opts; _p2=$RT_SSH_PORT
+    MANIFEST_FILE="$T13/m3.json"; printf '{"runtime":{"port":0,"ssh_port":70000}}\n' >"$MANIFEST_FILE"
+    rt_runtime_opts; _p3=$RT_SSH_PORT
+    MANIFEST_FILE="$T13/m4.json"; printf '{"runtime":{"port":0,"ssh_port":"22"}}\n' >"$MANIFEST_FILE"
+    rt_runtime_opts; _p4=$RT_SSH_PORT
+    MANIFEST_FILE=""
+    rt_runtime_opts; _p5=$RT_SSH_PORT
+    if [ "$_p1" = "22022" ] && [ "$_p2" = "22" ] && [ "$_p3" = "22" ] && [ "$_p4" = "22" ] && [ "$_p5" = "22" ]; then
+        _ok "ssh 端口：manifest 的 ssh_port=22022 生效；0 / 越界 / 带引号 / 没有 manifest 都退回 22"
+    else
+        _no "ssh 端口读错了" "22022→$_p1 0→$_p2 70000→$_p3 引号→$_p4 无→$_p5"
+    fi
+) >"$T13/out" 2>&1
+while IFS= read -r _l; do
+    case $_l in
+        "  ok   "*) PASS=$((PASS + 1)) ;;
+        "  FAIL "*) FAIL=$((FAIL + 1)) ;;
+    esac
+    printf '%s\n' "$_l"
+done <"$T13/out"
+# 静态接线
+_up=$(sed -n '/^rt_mounts_up()/,/^}/p' "$SVC")
+_down=$(sed -n '/^rt_mounts_down()/,/^}/p' "$SVC")
+_start=$(sed -n '/^rt_real_start()/,/^}/p' "$SVC")
+_sshd=$(sed -n '/^rt_sshd_start()/,/^}/p' "$SVC")
+if printf '%s' "$_up" | grep -q 'rt_bind "\$SSH_DIR" "\$_r\$RT_SSH" ro' \
+   && printf '%s' "$_up" | grep -q 'rt_bind "\$SSH_STATE_DIR" "\$_r\$RT_SSH_STATE_IN" rw' \
+   && printf '%s' "$_down" | grep -q 'rt_sshd_stop' \
+   && printf '%s' "$_down" | grep -q '"\$_r\$RT_SSH_STATE_IN" "\$_r\$RT_SSH"' \
+   && printf '%s' "$_start" | grep -q 'rt_sshd_start "\$_r"'; then
+    _ok "起：层 ro + 状态 rw 挂上、sshd 起；停：先 rt_sshd_stop 再卸这两条"
+else
+    _no "ssh 挂载没接上" "$(printf '%s' "$_up$_down$_start" | grep -n 'RT_SSH\|rt_sshd' | tr '\n' ' ')"
+fi
+if printf '%s' "$_sshd" | grep -q 'dropbear" -V >"\$_svf" 2>&1' \
+   && printf '%s' "$_sshd" | grep -q '\*Dropbear\*'; then
+    _ok "预检：dropbear -V 的两路输出一起收，认版本行（版本打在 stderr，只看 stdout 会误判成加载不了）"
+else
+    _no "sshd 预检不对" "$(printf '%s' "$_sshd" | grep -n 'dropbear\" -V\|Dropbear' | tr '\n' '|')"
+fi
+if printf '%s' "$_sshd" | grep -q -- '-F -E -m -s -g' \
+   && printf '%s' "$_sshd" | grep -q -- ' -j -k -p "127.0.0.1:\$RT_SSH_PORT"' \
+   && [ "$(printf '%s' "$_sshd" | grep -c -- ' -r "\$RT_SSH_STATE_IN/hostkeys/dropbear_')" = "2" ] \
+   && ! printf '%s' "$_sshd" | grep -q -- ' -w' \
+   && ! printf '%s' "$_sshd" | grep -q -- ' -R'; then
+    _ok "sshd 命令行：前台、日志进 stderr、禁密码（-s -g）、禁端口转发（-j -k）、只听 127.0.0.1:<port>、两把 -r 主机密钥；没有 -w（禁 root）也没有 -R（临时密钥）"
+else
+    _no "sshd 命令行不对" "$(printf '%s' "$_sshd" | grep -n 'dropbear\"' | tr '\n' '|')"
+fi
+if grep -q 'ssh-\*.tar.gz)  _kind=ssh' "$SVC" && grep -q "printf 'ssh       : " "$SVC" \
+   && grep -q 'ssh) do_ssh "\$@"' "$SVC"; then
+    _ok "install 收 ssh-*.tar.gz、status 报 ssh、ssh 动词分发到 do_ssh"
+else
+    _no "ssh 的动词没接上" "$(grep -n 'ssh-\*.tar.gz\|do_ssh\|ssh       :' "$SVC" | tr '\n' ' ')"
+fi
+rm -rf "$T13" 2>/dev/null || true
+
+echo
+echo "== 11n) 等 sshd 就绪（ADR-033）：pid 文件迟到 / 进程死了 / 没在听 / 一直没出现，四种情况分开判 =="
+# 真机 2026-12-17：刚 fork 出去时 pid 文件还没写出来，旧实现把「文件不存在」当成「sshd 立刻退出了」，
+# 删掉 pid 文件、判失败，sshd 却照常起来 → 停容器时认不出它，留下孤儿（占着 22 端口）。
+T14=$(mktemp -d /tmp/dsh-sshwait.XXXXXX)
+sed -n '/^rt_sshd_wait()/,/^}/p' "$SVC" >"$T14/wait.sh"
+if sed -n '/^rt_sshd_start()/,/^}/p' "$SVC" | grep -q 'rt_sshd_wait 10'; then
+    _ok "rt_sshd_start 把「等就绪」交给 rt_sshd_wait"
+else
+    _no "rt_sshd_start 没调 rt_sshd_wait"
+fi
+(
+    . "$T14/wait.sh"
+    log() { printf '%s\n' "$*" >>"$T14/log"; }
+    rt_sshd_stop() { printf 'stop\n' >>"$T14/log"; }
+    _sl="$T14/sshd.log"; RT_SSH_PORT=22
+    SSHD_PID_FILE="$T14/sshd.pid"; SSHD_PID_STAMP="$T14/sshd.pid.stamp"
+    RT_TCP_FILE="$T14/tcp"
+    printf '  sl  local_address rem_address   st\n  0: 0100007F:0016 00000000:0000 0A\n' >"$RT_TCP_FILE"
+    # (a) pid 文件迟到（刚 fork 出去还没写）：第一次「睡醒」才出现 → 就绪，pid 文件留着
+    : >"$T14/log"; rm -f "$SSHD_PID_FILE" "$SSHD_PID_STAMP"
+    sleep() { printf '%s\n' "$$" >"$SSHD_PID_FILE"; }
+    rt_sshd_wait 5; _rc=$?
+    if [ "$_rc" -eq 0 ] && [ "$(cat "$SSHD_PID_FILE" 2>/dev/null)" = "$$" ] && grep -q '就绪' "$T14/log" \
+       && ! grep -q '立刻退出' "$T14/log"; then
+        _ok "pid 文件迟到：等到它出现再判，就绪（0），pid 文件留着"
+    else
+        _no "pid 文件迟到时判错了" "rc=$_rc log=$(tr '\n' '|' <"$T14/log")"
+    fi
+    # (b) pid 有了、进程没了（端口被占，dropbear 立刻退出）→ 1，pid 文件清掉
+    : >"$T14/log"; rm -f "$SSHD_PID_FILE" "$SSHD_PID_STAMP"
+    sleep() { :; }
+    ( exit 0 ) & _dead=$!; wait "$_dead"
+    printf '%s\n' "$_dead" >"$SSHD_PID_FILE"; printf '1\n' >"$SSHD_PID_STAMP"
+    rt_sshd_wait 5; _rc=$?
+    if [ "$_rc" -eq 1 ] && grep -q '立刻退出' "$T14/log" && [ ! -e "$SSHD_PID_FILE" ] && [ ! -e "$SSHD_PID_STAMP" ]; then
+        _ok "pid 有了、进程没了：判「立刻退出了」（1），pid 文件清掉"
+    else
+        _no "进程死了却没判失败" "rc=$_rc log=$(tr '\n' '|' <"$T14/log")"
+    fi
+    # (c) 进程活着、端口没在听 → 等满次数后 1，并叫 rt_sshd_stop 收掉它（pid 文件留着给它认）
+    : >"$T14/log"; rm -f "$SSHD_PID_FILE" "$SSHD_PID_STAMP"
+    printf '  sl  local_address rem_address   st\n  0: 0100007F:1F90 00000000:0000 0A\n' >"$RT_TCP_FILE"
+    printf '%s\n' "$$" >"$SSHD_PID_FILE"; printf '1\n' >"$SSHD_PID_STAMP"
+    rt_sshd_wait 3; _rc=$?
+    if [ "$_rc" -eq 1 ] && grep -q '没在' "$T14/log" && grep -q '^stop$' "$T14/log" && [ -e "$SSHD_PID_FILE" ]; then
+        _ok "进程活着、端口没在听：等满 3 次后 1，交给 rt_sshd_stop（pid 文件留着给它认）"
+    else
+        _no "没在听时判错了" "rc=$_rc log=$(tr '\n' '|' <"$T14/log")"
+    fi
+    # (d) pid 文件一直没出现 → 1（不假装就绪）
+    : >"$T14/log"; rm -f "$SSHD_PID_FILE" "$SSHD_PID_STAMP"
+    rt_sshd_wait 3; _rc=$?
+    if [ "$_rc" -eq 1 ] && grep -q '没在' "$T14/log"; then
+        _ok "pid 文件一直没出现：1（不假装就绪）"
+    else
+        _no "pid 文件没出现时判错了" "rc=$_rc log=$(tr '\n' '|' <"$T14/log")"
+    fi
+)
+rm -rf "$T14" 2>/dev/null || true
 
 echo
 echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="

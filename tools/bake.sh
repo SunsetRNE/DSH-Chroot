@@ -6,13 +6,16 @@
 #   node 层：Node 官方 linux-arm64 tarball（sha256 钉死）+ pnpm（registry integrity 钉死）
 #            + libatomic.so.1（烘焙机的；Node 26 要它，精简 rootfs 里没有）
 #   dsh  层：npm install -g @deepseek-ai/dsh@<baked>，做两次独立安装，树哈希必须相同
+#   ssh  层：发行版的包（dropbear-bin / openssh-sftp-server / libtomcrypt1 / libtommath1，
+#            URL + sha256 钉死）→ 最小集：三个二进制 + rootfs 里没有的两个库（ADR-033）
 #
 # 产出（$BAKE_OUT，默认 build/bake/out）：
 #   payload/node-<ver>.tar.gz + node.json · payload/dsh-<baked>.tar.gz + dsh.json
+#   payload/ssh-<ver>.tar.gz + ssh.json
 #   tree-baseline/{npm-shrinkwrap.json,tree.sha256,SOURCE.json}   ← 回写 vendor/dsh 用
 #   smoke/*.log · bake-report.txt
 #
-# 退出码：0 = 两层烘好且冒烟全过；1 = 有冒烟项没过（产物照样产出，便于诊断）；2 = 前置 / 输入不对
+# 退出码：0 = 三层烘好且冒烟全过；1 = 有冒烟项没过（产物照样产出，便于诊断）；2 = 前置 / 输入不对
 #
 # 冒烟跑的是**宿主路径**（不是 chroot）：它只能说明「层在 arm64 glibc 上能跑」，
 # 真机容器里的结论以 tools/verify-runtime.sh 与四件复验为准（docs/baseline.md §6）。
@@ -31,6 +34,15 @@ PNPM_VER=11.28.5
 PNPM_INTEGRITY=sha512-SEVj0wtMKtJ8tIqpT/KzAtvOvI/2vyiBbCWJiG4UbOf3bzVPO8GkOOb16XaMMCqgpvet2CMpA81M+BQmy8FNng==
 # npm 11 默认拦装脚本：漏了它，层里的 node-pty / koffi 就是死的，而树哈希照样「自洽」。
 ALLOW_SCRIPTS=@deepseek-ai/dsh-subprocess-local,koffi,node-pty,@google/genai,protobufjs
+# ssh 层（ADR-033）：包名|版本|pool 路径|sha256。openssh-client 只为它的 copyright（sftp-server 的
+# /usr/share/doc/openssh-sftp-server 是指向 openssh-client 的符号链接）。
+SSH_VER=1.0.0
+SSH_DEB_BASE=http://ports.ubuntu.com/ubuntu-ports
+SSH_DEBS="dropbear-bin|2022.83-4|pool/universe/d/dropbear/dropbear-bin_2022.83-4_arm64.deb|db7bed0ccb7e57b5a2010db03ba397c2559dd036a873a5d608c762c2109f9f26
+openssh-sftp-server|1:9.6p1-3ubuntu13.20|pool/main/o/openssh/openssh-sftp-server_9.6p1-3ubuntu13.20_arm64.deb|220408901f4b9960702348902ba68d9c9b685866f21af5b45fe1d3532a11d2da
+openssh-client|1:9.6p1-3ubuntu13.20|pool/main/o/openssh/openssh-client_9.6p1-3ubuntu13.20_arm64.deb|dd4d13da0e74697b4827073e1f2769ea7ca6031add96220111f2d1d955b06a0d
+libtomcrypt1|1.18.2+dfsg-7build1|pool/universe/libt/libtomcrypt/libtomcrypt1_1.18.2+dfsg-7build1_arm64.deb|2990082a7c46e0304d84e062185aacd69e9958a87689203505cce9b66afd94b5
+libtommath1|1.2.1-2build1|pool/main/libt/libtommath/libtommath1_1.2.1-2build1_arm64.deb|614cbc9042e5306c0b2868c0a34f1e497e67f45afe19579d64d42ad2e65e2757"
 
 SOFT_FAIL=0
 
@@ -48,7 +60,7 @@ soft_fail() {
 step "0/7 前置检查"
 # ============================================================================
 [ "$(uname -m)" = aarch64 ] || fail "烘焙机必须是 arm64（当前 $(uname -m)）"
-for _cmd in python3 curl tar xz sha256sum cmp diff; do
+for _cmd in python3 curl tar xz sha256sum cmp diff dpkg-deb install; do
     command -v "$_cmd" >/dev/null 2>&1 || fail "缺命令: $_cmd"
 done
 [ -n "${BAKE_KEEP:-}" ] || rm -rf "$WORK"
@@ -239,7 +251,47 @@ fi
 cp "$WORK/smoke/"*.log "$OUT/smoke/" 2>/dev/null || true
 
 # ============================================================================
-step "6/7 打两层 payload（确定性 gzip）+ 校验"
+step "5.5/7 ssh 层：发行版的包（URL + sha256 钉死）→ 最小集"
+# ============================================================================
+SSH_STAGE="$WORK/stage-ssh"
+mkdir -p "$SSH_STAGE/bin" "$SSH_STAGE/lib" "$SSH_STAGE/licenses" "$WORK/deb"
+printf '%s\n' "$SSH_DEBS" | while IFS='|' read -r _pkg _ver _path _sha; do
+    [ -n "$_pkg" ] || continue
+    _deb="$WORK/deb/$(basename "$_path")"
+    curl -fsSL --retry 3 --retry-delay 2 -o "$_deb" "$SSH_DEB_BASE/$_path" || fail "下载 $_pkg 失败"
+    (cd "$WORK/deb" && printf '%s  %s\n' "$_sha" "$(basename "$_path")" | sha256sum -c -) \
+        || fail "$_pkg sha256 与钉死值不符"
+    dpkg-deb -x "$_deb" "$WORK/deb/x-$_pkg" || fail "解包 $_pkg 失败"
+    printf '  %s %s\n' "$_pkg" "$_ver"
+done
+SSH_COMPONENTS=$(printf '%s\n' "$SSH_DEBS" | awk -F'|' 'NF == 4 { printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), $1, $2 }')
+# 只拿用得上的：dropbear / dropbearkey / sftp-server 三个二进制，rootfs 里没有的两个库（libtomcrypt /
+# libtommath；libc / libz / libcrypt / libgmp 用 rootfs 自己的），四份 copyright。
+install -m 755 "$WORK/deb/x-dropbear-bin/usr/sbin/dropbear" "$SSH_STAGE/bin/dropbear"
+install -m 755 "$WORK/deb/x-dropbear-bin/usr/bin/dropbearkey" "$SSH_STAGE/bin/dropbearkey"
+install -m 755 "$WORK/deb/x-openssh-sftp-server/usr/lib/openssh/sftp-server" "$SSH_STAGE/bin/sftp-server"
+install -m 644 "$WORK/deb/x-libtomcrypt1/usr/lib/aarch64-linux-gnu/libtomcrypt.so.1" "$SSH_STAGE/lib/libtomcrypt.so.1"
+install -m 644 "$WORK/deb/x-libtommath1/usr/lib/aarch64-linux-gnu/libtommath.so.1" "$SSH_STAGE/lib/libtommath.so.1"
+install -m 644 "$WORK/deb/x-dropbear-bin/usr/share/doc/dropbear-bin/copyright" "$SSH_STAGE/licenses/dropbear-bin.copyright"
+install -m 644 "$WORK/deb/x-openssh-client/usr/share/doc/openssh-client/copyright" "$SSH_STAGE/licenses/openssh-sftp-server.copyright"
+install -m 644 "$WORK/deb/x-libtomcrypt1/usr/share/doc/libtomcrypt1/copyright" "$SSH_STAGE/licenses/libtomcrypt1.copyright"
+install -m 644 "$WORK/deb/x-libtommath1/usr/share/doc/libtommath1/copyright" "$SSH_STAGE/licenses/libtommath1.copyright"
+# 冒烟（宿主路径）：二进制能加载、版本报得出来；能生成一把 ed25519 主机密钥。
+# dropbear -V 把版本打在 stderr（真机实测），两路一起收
+SSH_SMOKE_VER=$(LD_LIBRARY_PATH="$SSH_STAGE/lib" "$SSH_STAGE/bin/dropbear" -V 2>&1 | head -n1 || true)
+case "$SSH_SMOKE_VER" in
+    *Dropbear*) : ;;
+    *) soft_fail "ssh 层 dropbear -V 没有版本行（实得：${SSH_SMOKE_VER:-空}）" ;;
+esac
+if LD_LIBRARY_PATH="$SSH_STAGE/lib" "$SSH_STAGE/bin/dropbearkey" -t ed25519 -f "$WORK/smoke/ssh_host_ed25519" \
+    >"$WORK/smoke/ssh-key.log" 2>&1; then
+    :
+else
+    soft_fail "ssh 层 dropbearkey 生成不了主机密钥（看 smoke/ssh-key.log）"
+fi
+
+# ============================================================================
+step "6/7 打三层 payload（确定性 gzip）+ 校验"
 # ============================================================================
 python3 "$ROOT/tools/build-payload.py" --kind node --version "$NODE_VER" --pnpm "$PNPM_VER" \
     --stage "$NODE_STAGE" --out "$OUT/payload"
@@ -249,6 +301,10 @@ python3 "$ROOT/tools/build-payload.py" --kind dsh --baked "$BAKED" \
     --stage "$DSH_STAGE" --out "$OUT/payload"
 python3 "$ROOT/tools/build-payload.py" --verify "$OUT/payload/dsh-${BAKED}.tar.gz" \
     --manifest "$OUT/payload/dsh.json"
+python3 "$ROOT/tools/build-payload.py" --kind ssh --version "$SSH_VER" --stage "$SSH_STAGE" \
+    --out "$OUT/payload" --components "$SSH_COMPONENTS"
+python3 "$ROOT/tools/build-payload.py" --verify "$OUT/payload/ssh-${SSH_VER}.tar.gz" \
+    --manifest "$OUT/payload/ssh.json"
 
 # ============================================================================
 step "7/7 安装树基准（回写 vendor/dsh 用）+ 报告"
@@ -301,6 +357,7 @@ PY
 
 NODE_TAR="$OUT/payload/node-${NODE_VER}.tar.gz"
 DSH_TAR="$OUT/payload/dsh-${BAKED}.tar.gz"
+SSH_TAR="$OUT/payload/ssh-${SSH_VER}.tar.gz"
 {
     printf 'date        : %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     printf 'runner      : %s\n' "$(uname -srm)"
@@ -315,13 +372,15 @@ DSH_TAR="$OUT/payload/dsh-${BAKED}.tar.gz"
     printf 'tree        : %s 项 · aggregate %s（两次独立安装相同）\n' "$TREE_ENTRIES" "$TREE_AGG"
     printf 'node layer  : %s 字节 · sha256 %s\n' "$(wc -c <"$NODE_TAR" | tr -d ' ')" "$(sha256sum "$NODE_TAR" | cut -d' ' -f1)"
     printf 'dsh layer   : %s 字节 · sha256 %s\n' "$(wc -c <"$DSH_TAR" | tr -d ' ')" "$(sha256sum "$DSH_TAR" | cut -d' ' -f1)"
+    printf 'ssh layer   : %s 字节 · sha256 %s（%s）\n' "$(wc -c <"$SSH_TAR" | tr -d ' ')" "$(sha256sum "$SSH_TAR" | cut -d' ' -f1)" "$SSH_COMPONENTS"
+    printf 'ssh smoke   : %s（宿主路径，非 chroot）\n' "${SSH_SMOKE_VER:-空}"
     printf 'smoke       : dsh --version=%s · pty rc=%s · sdk rc=%s（宿主路径，非 chroot）\n' \
         "${DSH_VER:-空}" "$PTY_RC" "$SDK_RC"
 } >"$OUT/bake-report.txt"
 cat "$OUT/bake-report.txt"
 
 if [ "$SOFT_FAIL" -ne 0 ]; then
-    printf '\nbake: 两层已产出，但有 %s 项冒烟未过（见上）\n' "$SOFT_FAIL" >&2
+    printf '\nbake: 三层已产出，但有 %s 项冒烟未过（见上）\n' "$SOFT_FAIL" >&2
     exit 1
 fi
 printf '\nbake: 完成\n'

@@ -4,10 +4,12 @@
 两层（2026-10-18 裁决）:
     node 层：node + npm + pnpm          → base/node/          （不随 DSH 版本变）
     dsh  层：dsh 树 + bin wrapper       → base/dsh-<baked>/   （每个 baked 一份）
+    ssh  层：dropbear + dropbearkey + sftp-server + 两个 libtom* → base/ssh/（可选层，ADR-033）
 
 产物（每个层两件套，成对投递）:
     node-<ver>.tar.gz    + node.json
     dsh-<baked>.tar.gz   + dsh.json
+    ssh-<ver>.tar.gz     + ssh.json
 
 为什么清单与归档分开：sha256 不能写进被它哈希的归档里（自指）。
     归档内：<kind>.meta.json（自描述，无 sha256）
@@ -41,6 +43,11 @@ DEFAULT_EPOCH = 1704067200  # 2024-01-01T00:00:00Z
 KINDS = {
     "node": {"meta": "node.meta.json", "required": ("bin/node",)},
     "dsh": {"meta": "dsh.meta.json", "required": ("dsh/package.json",)},
+    # ssh 层（ADR-033）：rootfs 里没有的两个库（libtomcrypt / libtommath）随层走，其余（libc / libz /
+    # libcrypt / libgmp）用 rootfs 自己的 —— 与 node 层带 libatomic 同一个道理。
+    "ssh": {"meta": "ssh.meta.json",
+            "required": ("bin/dropbear", "bin/dropbearkey", "bin/sftp-server",
+                         "lib/libtomcrypt.so.1", "lib/libtommath.so.1")},
 }
 
 
@@ -91,7 +98,7 @@ def collect(stage):
     return entries
 
 
-def build(kind, stage, out_dir, version, epoch=DEFAULT_EPOCH, pnpm=None):
+def build(kind, stage, out_dir, version, epoch=DEFAULT_EPOCH, pnpm=None, components=None):
     spec = KINDS[kind]
     for req in spec["required"]:
         if not os.path.exists(os.path.join(stage, req)):
@@ -104,6 +111,16 @@ def build(kind, stage, out_dir, version, epoch=DEFAULT_EPOCH, pnpm=None):
             die("node 层必须给 --pnpm（钉死的 pnpm 版本）")
         meta["version"] = version
         meta["pnpm"] = pnpm
+    elif kind == "ssh":
+        if not version:
+            die("ssh 层必须给 --version（这一层的打包版本，如 1.0.0）")
+        meta["version"] = version
+        meta["distro"] = {"name": "ubuntu", "release": "noble", "version": "24.04", "libc": "glibc"}
+        # 组件版本是给人看的（层里装的是发行版的哪个包），壳不读
+        if components:
+            if not isinstance(components, dict):
+                die("--components 必须是 JSON 对象")
+            meta["components"] = components
     else:
         meta["baked"] = version
         meta["distro"] = {"name": "ubuntu", "release": "noble", "version": "24.04", "libc": "glibc"}
@@ -193,6 +210,13 @@ def _make_stage(root, kind):
             fh.write("#!/bin/sh\necho v24.19.0\n")
         os.chmod(os.path.join(stage, "bin", "node"), 0o755)
         os.symlink("bin/node", os.path.join(stage, "node"))
+    elif kind == "ssh":
+        os.makedirs(os.path.join(stage, "bin"))
+        os.makedirs(os.path.join(stage, "lib"))
+        for rel in KINDS["ssh"]["required"]:
+            with open(os.path.join(stage, rel), "w") as fh:
+                fh.write("stub\n")
+            os.chmod(os.path.join(stage, rel), 0o755)
     else:
         os.makedirs(os.path.join(stage, "dsh"))
         with open(os.path.join(stage, "dsh", "package.json"), "w") as fh:
@@ -205,7 +229,7 @@ def selftest():
     tmp = tempfile.mkdtemp(prefix="payload-selftest.")
     ok = True
     try:
-        for kind, version in (("node", "24.21.0"), ("dsh", "0.2.0-rc.2")):
+        for kind, version in (("node", "24.21.0"), ("dsh", "0.2.0-rc.2"), ("ssh", "1.0.0")):
             stage = _make_stage(tmp, kind)
             o1, o2 = os.path.join(tmp, "o1-" + kind), os.path.join(tmp, "o2-" + kind)
             t1, m1, d1, _ = build(kind, stage, o1, version, pnpm="11.28.5")
@@ -221,7 +245,7 @@ def selftest():
                 print("FAIL 篡改后的包竟然通过了校验（%s）" % kind)
                 ok = False
         if ok:
-            print("自测通过：两层各自确定性构建 + 校验 + 篡改检测")
+            print("自测通过：三层各自确定性构建 + 校验 + 篡改检测")
         return 0 if ok else 1
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -235,6 +259,7 @@ def main(argv):
     ap.add_argument("--version")
     ap.add_argument("--baked")
     ap.add_argument("--pnpm")
+    ap.add_argument("--components", help="ssh 层：组件版本（JSON 对象，如 '{\"dropbear-bin\":\"2022.83-4\"}'）")
     ap.add_argument("--epoch", type=int, default=DEFAULT_EPOCH)
     ap.add_argument("--verify")
     ap.add_argument("--manifest")
@@ -257,6 +282,10 @@ def main(argv):
         if not args.pnpm:
             die("node 层必须给 --pnpm（钉死的 pnpm 版本）")
         version = args.version
+    elif args.kind == "ssh":
+        if not args.version:
+            die("ssh 层必须给 --version（这一层的打包版本，如 1.0.0）")
+        version = args.version
     else:
         baked = ledger_baked()
         version = args.baked or baked
@@ -265,8 +294,14 @@ def main(argv):
         if baked and args.baked and args.baked != baked:
             die("--baked(%s) 与烘焙台账最后一条的 baked(%s) 不一致" % (args.baked, baked))
 
+    components = None
+    if args.components:
+        try:
+            components = json.loads(args.components)
+        except ValueError as exc:
+            die("--components 不是合法 JSON: %s" % (exc,))
     tar_path, manifest_path, digest, size = build(args.kind, args.stage, args.out,
-                                                  version, args.epoch, args.pnpm)
+                                                  version, args.epoch, args.pnpm, components)
     print("写入 %s（%d 字节，sha256 %s…）" % (os.path.relpath(tar_path, ROOT), size, digest[:12]))
     print("写入 %s" % os.path.relpath(manifest_path, ROOT))
     print("layer=%s version=%s" % (args.kind, version))

@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.2.0.3（未发布）
+
+- **ssh 层（可选）：root + 仅密钥、只听 127.0.0.1 的 dropbear** —— 第三层 payload `ssh`（dropbear / dropbearkey / OpenSSH 的 sftp-server / 两个 libtom*，上游包按 URL + sha256 钉在 `tools/bake.sh`）。inbox 里没有 `ssh-*.tar.gz` 时 bootstrap 照常成功、sshd 不起；装了才在 `start` 时先起 sshd（密码认证与端口转发都关，端口取 manifest `runtime.ssh_port`，默认 22），起不来只记日志、不算 DSH 起不来。主机密钥首次启动在容器里生成（ed25519 + rsa 3072），状态放在模块域 `/data/local/dsh/ssh`（0700）。授权只有 `dsh-ctl ssh authorize <公钥文件>` 一条路：文件里有一行不干净就整份拒绝，按「类型 + base64」去重。inbox 里只有 ssh 层（node / dsh 的 tarball 已删）时，已就绪的设备只装 ssh 层、本体不动。契约测试新增 6.2 / 11l / 11m，`tools/verify-runtime.sh` 多一个可选的第 4 个参数（ssh 层目录）。见 [ADR-033](docs/decisions.md)、[payload §1/§3/§8](docs/payload.md)、[guide §9](docs/guide.md)。
+
 ## v1.1.2.3（未发布）
 
 - **容器里的 dsh 用 umask 022 起** —— 壳跑在 umask 0 下（开机钩子、root shell），容器里的 dsh 继承它：真机实测 DSH 在工作区里建的目录全是 777。宿主侧 `workspace` 是 0700 root:root，外人进不来，但文件模式太乱；现在启动命令行里容器内的 sh 先 `umask 022` 再 `cd`、再 `exec` dsh（目录 755、文件 644）。契约测试新增 11k（149 → 152），`verify-runtime.sh` 第 6 节核对进程 umask。见 [ADR-031](docs/decisions.md) 决定 B 的补记。

@@ -50,3 +50,23 @@ Source:     Unmodified copy of libatomic.so.1 from the Ubuntu 24.04 (noble) pack
 Why:        Node.js 26 links against libatomic.so.1; the minimal chroot-distro
             rootfs does not ship it. The module points LD_LIBRARY_PATH at the
             node layer's lib/ when it enters the container.
+
+ssh payload layer — dropbear (MIT) and OpenSSH sftp-server (BSD-style), libtomcrypt / libtommath (public domain)
+---------------------------------------------------------------------------------------------------------------
+Files:      bin/dropbear, bin/dropbearkey, bin/sftp-server, lib/libtomcrypt.so.1 and
+            lib/libtommath.so.1 inside the ssh-<ver>.tar.gz payload layer (a build
+            artifact of tools/bake.sh; not committed to this repository), plus
+            licenses/*.copyright inside the same archive.
+Source:     Unmodified binaries from Ubuntu 24.04 (noble) arm64 packages, pinned by
+            URL and sha256 in tools/bake.sh (SSH_DEBS):
+              dropbear-bin         2022.83-4             MIT (parts: public domain, OpenSSH / BSD-2-clause)
+              openssh-sftp-server  1:9.6p1-3ubuntu13.20  OpenSSH license (BSD-style)
+              libtomcrypt1         1.18.2+dfsg-7build1   public domain / WTFPL-2
+              libtommath1          1.2.1-2build1         Unlicense / public domain
+            The full copyright files of the four packages are shipped inside the
+            layer (licenses/). Corresponding source: the Debian/Ubuntu source
+            packages of the same versions (https://launchpad.net/ubuntu/+source).
+Why:        The minimal chroot-distro rootfs has no sshd. dropbear is the sshd
+            (key-only, 127.0.0.1 only); it has no SFTP of its own, so OpenSSH's
+            sftp-server is used for the sftp subsystem; dropbear links against
+            libtomcrypt / libtommath, which the rootfs does not ship.

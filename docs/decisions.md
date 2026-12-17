@@ -1731,3 +1731,48 @@ ADR-029（挂载表、退出码 60）· ADR-009（只读版本层）· ADR-021/0
 ### 相关
 
 ADR-031（overlay 机制、第二个 `--patch`）· [guide §8](./guide.md) 隐私默认值。
+
+## ADR-033 ssh 层：root + 仅密钥、只听 127.0.0.1 的独立 payload 层  ← **本次决定**
+
+- **背景**：2026-12-17 用户定的顺序里，桥接与 Compose 应用（v2 终端）需要一条进容器的 shell / 文件通道。DSH 的 web 端口只说 HTTP，rootfs 里也没有 sshd。用户定的红线：**root + 仅密钥**、**只绑 127.0.0.1**（局域网留到 2.0.0 / 3.0.0）、sshd **单独一层**；给 AI 降权「得往后稍稍」。
+
+### 决定 A：第三层 payload `ssh`（可选），不进货 rootfs
+
+- 内容（最小集）：`bin/dropbear`、`bin/dropbearkey`、`bin/sftp-server`、`lib/libtomcrypt.so.1`、`lib/libtommath.so.1`、四份 copyright。
+- 来源：Ubuntu 24.04 arm64 的 `dropbear-bin 2022.83-4`、`openssh-sftp-server 1:9.6p1-3ubuntu13.20`、`libtomcrypt1 1.18.2+dfsg-7build1`、`libtommath1 1.2.1-2build1`，
+  在 `tools/bake.sh` 里按 URL + sha256 钉死；libc / libz / libcrypt / libgmp 用 rootfs 自己的（rootfs 里没有的只有那两个 libtom*）。
+- 为什么是 dropbear：单二进制、不依赖 PAM、`-s` 直接关掉密码认证。为什么 sftp-server 用 OpenSSH 的：dropbear 自己没有 SFTP，要靠外部 `sftp-server`（路径写死 `/usr/lib/sftp-server`）。
+- **可选**：inbox 里没有 `ssh-*.tar.gz` 时 bootstrap 照常成功、sshd 不起，`dsh-ctl status` 如实报「未装」。装了之后与 node / dsh 两层走同一套校验链
+  （旁挂清单 sha256 → 归档内 meta 对账 → 版本 + 哈希相同才复用 → `manifest.layers` 的 `base/ssh` 比对）。
+
+### 决定 B：sshd = dropbear，root + 仅密钥，只听 127.0.0.1
+
+- 落点：层 ro 挂到容器 `/opt/dsh/ssh`；模块域 `$DSH_ROOT/ssh`（0700）rw 挂到 `/root/.ssh` —— `authorized_keys`（0600）、`hostkeys/`（0700）。
+  `/usr/lib/sftp-server` 符号链接进层里，停容器时撤掉。
+- 命令行：`-F -E -m -s -g -K 60 -T 6 -j -k -p 127.0.0.1:<port> -r <ed25519> -r <rsa>`。端口取 manifest `runtime.ssh_port`（默认 22）。
+  `-s -g` 禁密码；`-j -k` 禁端口转发 —— 容器与宿主共用网络，不做隧道出口。
+- 主机密钥：首次 `start` 在容器里用 dropbearkey 生成（ed25519 + rsa 3072），之后复用；客户端首次连接自己钉（TOFU）。
+- 顺序：先起 sshd 再起 DSH（DSH 起不来时还能进去看）；sshd 起不来只记日志，不算 DSH 起不来；停容器时先停 sshd。
+- 授权只有一条路：`dsh-ctl ssh authorize <公钥文件>`。整个文件只要有一行不干净（带 options、类型不认识、base64 不合法）就**整份拒绝**；
+  按「类型 + base64」去重；写成 0600。模块不生成、不保存私钥。
+
+### 决定 C：现在不做的
+
+不听局域网（2.0.0 / 3.0.0 再议）；不做非 root 用户 / AI 降权；不开密码认证；不默认装（层是可选的）。
+
+### 代价（明码标价）
+
+1. **127.0.0.1 不是应用之间的边界**：设备上任何应用都能连这个端口，挡住它们的只有「没有私钥」。局域网里的其它设备连不上。
+2. **拿到私钥 = 容器里的 root = 宿主上的 root**（chroot 不是安全边界，见 [威胁模型](./threat-model.md) §5）。私钥由用户 / 应用自己保管。
+3. 多一层要烘、多四个上游包要钉。`tools/bake.sh` 的 ssh 段是这次新写的，**尚未在烘焙机跑过**；本机按同一套包与 sha256 手工搭了一份层做真机验证。
+4. 主机密钥是 TOFU：模块不提供 known_hosts 指纹的展示 / 核对界面。
+
+### 重审触发
+
+- 要局域网访问 → 2.0.0 / 3.0.0 另开一条决定（监听地址、来源限制、密钥分发一起改）；
+- AI 降权 / 非 root 用户 → 另开一条决定；
+- dropbear 升级或换实现 → 改钉死的 sha256 与命令行（`-r` 是 2022.83 的写法）。
+
+### 相关
+
+ADR-009（只读版本层）· ADR-024（payload 交付）· ADR-029（挂载表、退出码 60）· ADR-031（工作区）· [payload.md](./payload.md) · [guide §9](./guide.md)。

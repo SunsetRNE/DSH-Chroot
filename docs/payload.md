@@ -1,7 +1,8 @@
-# payload 规范（两层版）
+# payload 规范（两层 + 可选 ssh 层）
 
 > 模块 zip 装壳（< 1 MB），payload 装"真正的大件"。**payload 分两层**（2026-10-18 裁决）：
 > Node 层不随 DSH 版本变，DSH 层每个 `baked` 一份 —— 换 DSH 时 Node 层**复用、不重装**（版本与内容哈希都对得上才复用）。
+> 2026-12-17 起多一个**可选**的第三层 `ssh`（[ADR-033](./decisions.md)）：inbox 里没有它，bootstrap 照常成功、sshd 不起。
 
 ---
 
@@ -11,20 +12,22 @@
 |---|---|---|---|
 | **node** | node + npm + pnpm | `base/node/` | 换 Node 版本时 |
 | **dsh** | `@deepseek-ai/dsh` 完整树 + `bin/` wrapper | `base/dsh-<baked>/` | 每次换 DSH 基线 |
+| **ssh**（可选） | dropbear / dropbearkey / sftp-server + 两个 libtom* | `base/ssh/` | 换 dropbear 版本时 |
 
 `active` 只指向 **DSH 层名**（= `baked`）；Node 版本与 tarball 的 sha256 记录在 `base/node/.layer` 里，由 bootstrap 判定是否复用（两者都与 inbox 的 tarball 相同才复用）。
 
-## 2. 产物：每层两件套（共 4 个文件）
+## 2. 产物：每层两件套（两层共 4 个文件；装了 ssh 层再多 2 个）
 
 ```
 node-<ver>.tar.gz      + node.json
 dsh-<baked>.tar.gz     + dsh.json
+ssh-<ver>.tar.gz       + ssh.json        # 可选（ADR-033）
 ```
 
 | 文件 | 内容 | 谁读 |
 |---|---|---|
-| 归档内 `node.meta.json` / `dsh.meta.json` | 自描述元数据（**无 sha256**） | 解包后与旁挂清单对账 |
-| 归档外 `node.json` / `dsh.json` | meta + `sha256` + `size` | `service.sh bootstrap` 先校验再解包 |
+| 归档内 `node.meta.json` / `dsh.meta.json` / `ssh.meta.json` | 自描述元数据（**无 sha256**） | 解包后与旁挂清单对账 |
+| 归档外 `node.json` / `dsh.json` / `ssh.json` | meta + `sha256` + `size` | `service.sh bootstrap` 先校验再解包 |
 
 为什么分开：**sha256 不能写进被它哈希的归档里**（自指）。
 
@@ -50,8 +53,20 @@ dsh-<baked>.tar.gz     + dsh.json
 | `distro` | `{ubuntu,noble,24.04,glibc}` | 层是按哪个发行版烘焙的 |
 | `sha256` / `size` | … | 仅旁挂清单有 |
 
-> `manifest.layers` 的**两行**正好对应这两个 tarball 的 sha256：
+**ssh.json**（可选层）
+
+| 字段 | 例 | 说明 |
+|---|---|---|
+| `schema` | `1` | 不认识就拒绝 |
+| `layer` | `ssh` | |
+| `version` | `1.0.0` | ssh 层自己的版本（与 dropbear 的版本无关） |
+| `distro` | `{ubuntu,noble,24.04,glibc}` | 二进制取自哪个发行版 |
+| `components` | `{"dropbear-bin":"2022.83-4", …}` | 可选：层里各上游包的版本（烘焙报告里也有） |
+| `sha256` / `size` | … | 仅旁挂清单有 |
+
+> `manifest.layers` 的**两行**正好对应 node / dsh 两个 tarball 的 sha256：
 > `"base/node"` → `node-<ver>.tar.gz`，`"base/dsh-<baked>"` → `dsh-<baked>.tar.gz`。
+> 装了 ssh 层就多一行 `"base/ssh"` → `ssh-<ver>.tar.gz`；没有这一行时 bootstrap 记一句「跳过 ssh 层的清单比对」并继续（可选层不因为清单缺行而失败）。
 
 ## 4. 确定性构建
 
@@ -102,7 +117,8 @@ node 层的 tarball sha256 与 pnpm 的 integrity 都在烘焙脚本里钉死。
 
 两层的 sha256 以 `build/{node,dsh}.json` 与 [manifest.example.json](../baseline/manifest.example.json) 的 `layers` 为准（同一组值，不在这里重复）。
 
-层内必需项：node 层要有 `bin/node`；dsh 层要有 `dsh/package.json`。缺了构建器直接拒绝。
+层内必需项：node 层要有 `bin/node`；dsh 层要有 `dsh/package.json`；ssh 层要有 `bin/dropbear`、`bin/dropbearkey`、
+`bin/sftp-server`、`lib/libtomcrypt.so.1`、`lib/libtommath.so.1`。缺了构建器直接拒绝（壳的 `ssh_ok` 也查这五项）。
 
 ## 5. 校验链（五道）
 
@@ -120,6 +136,10 @@ node 层的 tarball sha256 与 pnpm 的 integrity 都在烘焙脚本里钉死。
 `<kind>.meta.json` 或与清单不一致 exit 30；③ 2026-12-17 起连 sha256 一起比（只看版本号时，同版本重烘的 node 层永远换不上）；④ 早已有；⑤ 在 `start` 挂载完成后、起 dsh 之前跑一次容器内
 `dsh --version`，与层的 `.layer` 版本不符就 exit 60。`manifest.layers` 的比对也接上了
 （`guards.verify_layer_hashes`；值是 `REPLACE_ME` 的开发包跳过并明说）。
+ssh 层（可选）走同一条链：inbox 里有 `ssh-*.tar.gz` 才校验、才比对 `base/ssh`、才按「版本 + sha256 都相同」复用；
+没有就跳过，**已装的层保留**（inbox 里删掉 tarball 不等于卸载）。
+inbox 里**只有** ssh 层（node / dsh 的 tarball 装完就删了）时：已就绪的设备只装 ssh 层，node / dsh 一律不动、bootstrap.json 保持原样
+（先校验、后停实例、再装；校验不过时正在跑的容器不受影响）；没就绪的设备仍报 `payload-missing` —— ssh 层不能顶替 node / dsh。
 
 ## 6. 与现有文件的对应关系
 
@@ -131,6 +151,8 @@ node 层的 tarball sha256 与 pnpm 的 integrity 都在烘焙脚本里钉死。
 | `/data/local/dsh/base/node/` · `base/dsh-<baked>/` | `service.sh bootstrap` | runtime adapter（bind 进容器） |
 | `/data/local/dsh/active` | `service.sh bootstrap` | `service.sh start` / `status` |
 | `/data/local/dsh/workspace/` | `service.sh start`（`rt_prepare_dirs` 建，0700） | 容器 `/home/workspace`（bind rw）；DSH 的默认工作区落在里面（ADR-031） |
+| `/data/local/dsh/base/ssh/` | `service.sh bootstrap`（可选层） | 容器 `/opt/dsh/ssh`（bind ro）；sshd 的二进制与库 |
+| `/data/local/dsh/ssh/` | `service.sh start`（`rt_prepare_dirs` 建，0700）· `dsh-ctl ssh authorize` 写 `authorized_keys` | 容器 `/root/.ssh`（bind rw）；`hostkeys/` 由 dropbearkey 生成 |
 
 ## 7. 空间与失败语义
 
@@ -148,6 +170,11 @@ node 层的 tarball sha256 与 pnpm 的 integrity 都在烘焙脚本里钉死。
 | npm | **11.21.3** | 随 Node 26.15.0 |
 | pnpm | **11.28.5** | 不变（npm registry，sha512 `SEVj0wtM…Nng==`） |
 | libatomic.so.1 | 随 Ubuntu 24.04 的 `libatomic1`（gcc-14） | 烘焙机 apt 包原样拷进 node 层 `lib/`；Node 26 需要它而精简 rootfs 没有；GPL-3.0-or-later + GCC Runtime Library Exception 3.1（[NOTICE](../NOTICE)） |
+| dropbear / dropbearkey | **2022.83-4**（Ubuntu 24.04 arm64 的 `dropbear-bin`） | `pool/universe/d/dropbear/dropbear-bin_2022.83-4_arm64.deb`，sha256 `db7bed0c…9f9f26`；ssh 层 `bin/`（[NOTICE](../NOTICE)） |
+| sftp-server | **1:9.6p1-3ubuntu13.20**（`openssh-sftp-server`） | `pool/main/o/openssh/openssh-sftp-server_9.6p1-3ubuntu13.20_arm64.deb`，sha256 `22040890…1d2da`；ssh 层 `bin/` |
+| libtomcrypt.so.1 / libtommath.so.1 | **1.18.2+dfsg-7build1** / **1.2.1-2build1** | `pool/universe/libt/libtomcrypt/…`、`pool/universe/libt/libtommath/…`，sha256 `2990082a…d94b5` / `614cbc90…65e2757`；ssh 层 `lib/` |
+
+ssh 层四个包的完整 URL + sha256 钉在 `tools/bake.sh` 的 `SSH_DEBS` 表里（下载后 `sha256sum -c` 不过就停）。
 
 开发容器里是 Node 24.19.0 / pnpm 10.34.5（DSHA 自带）—— 那是**验证环境**，不是烘焙值。
 `node-pty` 的 `linux-arm64` 预编译在 Node 24.21.0 上已实测可 `pty.spawn`；**Node 26.15.0 上已于 2026-12-16 在烘焙机（arm64 Ubuntu 24.04，宿主路径）实测通过**，真机容器内待复验（docs/baseline.md §6）。

@@ -27,6 +27,8 @@
 
 工作区是独立的第三个宿主目录：`/data/local/dsh/workspace`（0700），bind 进容器 `/home/workspace`，DSH 以它为运行目录启动，默认工作区落在 `/home/workspace/Documents/deepseek-harness/default-workspace`。工作环境崩了，删掉重建即可 —— 本体（`base/`，只读）与 DSH 数据（`data/.dsh`）都不动。
 
+ssh 是**可选的第三层** payload（dropbear）：root + 仅密钥，只听 `127.0.0.1`，不装就什么都不变。授权只有 `dsh-ctl ssh authorize <公钥文件>` 一条路。见 [ADR-033](docs/decisions.md) 与 [guide §9](docs/guide.md)。
+
 ## 这**不是**什么（读之前先对齐预期）
 
 | 看着像 | 实际是 | 原因 |
@@ -93,13 +95,13 @@ dsh-ctl diag        # 0=没发现已知问题 / 1=命中（给错误码 + 自证
 |---|---|
 | [docs/guide.md](docs/guide.md) | **内部项目指引**：进度 / 决定速查 / 待办（想快速看懂全貌从这里进） |
 | [docs/research.md](docs/research.md) | 架构与路线研究：目标、盘点、路线比较、端口与通信 |
-| [docs/decisions.md](docs/decisions.md) | **ADR-001 ~ ADR-030**：30 条独立决策 + 代价 + 重审触发 |
+| [docs/decisions.md](docs/decisions.md) | **ADR-001 ~ ADR-033**：33 条独立决策 + 代价 + 重审触发 |
 | [docs/errors.md](docs/errors.md) | **报错与定位**：错误码分层 + 每条绑一条探针 + 组合签名（脚本生成，不手改） |
 | [docs/threat-model.md](docs/threat-model.md) | 威胁模型，含 §5「不设防声明」 |
 | [docs/baseline.md](docs/baseline.md) | 基线定义：Ubuntu 24.04 / Node 24 / pnpm 11.x / DSH 基线 |
 | [docs/versioning.md](docs/versioning.md) | 版本号、`module.prop`、命名分工、semver 闸门 |
 | [docs/module.md](docs/module.md) | 模块包布局（14 条目）、安装流程、为什么壳放在 `bin/` |
-| [docs/payload.md](docs/payload.md) | payload 规范：两层 / 四个文件 / 确定性构建 / 五道校验链 |
+| [docs/payload.md](docs/payload.md) | payload 规范：两层（+ 可选 ssh 层）/ 每层两件套 / 确定性构建 / 五道校验链 |
 
 ## 开发
 

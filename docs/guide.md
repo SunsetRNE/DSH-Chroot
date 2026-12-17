@@ -12,7 +12,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 设计决策 **ADR-001 ~ ADR-032** | ✅ 全部拍板（[docs/decisions.md](./decisions.md)） |
+| 设计决策 **ADR-001 ~ ADR-033** | ✅ 全部拍板（[docs/decisions.md](./decisions.md)） |
 | **模块身份**（id / name / 仓库 / 版本真源） | ✅ 定稿（2026-10-17）：id `Zodiac-Quill-Saga` · name `DSH Chroot` · 仓库 `DSH-Chroot`；版本真源拆三份（2026-10-18 → ADR-025）：`tools/version.env` / `baseline/dsh.env` / `baseline/bake-ledger.json`（命名分工见 [versioning §8](./versioning.md)） |
 | 设备侧证据（root 形态 / 系统版本 / 固件包） | ✅ 齐了（见 §4、[docs/recovery.md](./recovery.md) §9） |
 | **设备 shell 通道** | ✅ **已连接**（2026-10-16，经 root：`uid=0` + SELinux `u:r:ksu:s0`）；只读核查已跑完 → §5 |
@@ -128,7 +128,7 @@ L6 分发     ⑰ 卸载钩子 = uninstall.sh（七处残留面） ✅ ADR-017�
 ```
 
 > ⚠️ 常见误解：以为上面的选项会两两组合出"很多套方案"。**不会** —— 每条轴独立选。
-> **截至 ADR-030，设计层全部拍板，没有待定项**（ADR-001 ~ ADR-032）。
+> **截至 ADR-030，设计层全部拍板，没有待定项**（ADR-001 ~ ADR-033）。
 
 ### 3.1 文件通道这条轴的真实结构（为什么说它不是"二选一"）
 
@@ -231,7 +231,7 @@ DSH-Chroot/                         # 仓库名；模块 id 是 Zodiac-Quill-Sag
 │   ├── baseline.md                 # 基线定义 + libc 依赖审计 + manifest 规范
 │   ├── projects.md                 # 涉及项目清单（用 / 不用 / 备选）
 │   ├── pitfalls.md                 # 反例集：弯路 23 条 + 进阶 10 条（A20 mksh 方言；A21 semver 编码；A22 占位符；A23 install.sh legacy）
-│   ├── decisions.md                # 决策记录 ADR-001 ~ ADR-031
+│   ├── decisions.md                # 决策记录 ADR-001 ~ ADR-033
 │   ├── threat-model.md             # 威胁模型（资产/对手/边界/对账/不设防声明）
 │   ├── recovery.md                 # 刷机前证据与回滚预案（ARB / 增量包 / 抽分区）
 │   ├── versioning.md               # 版本号与 module.prop 规范
@@ -283,3 +283,14 @@ DSH-Chroot/                         # 仓库名；模块 id 是 Zodiac-Quill-Sag
 
 - **`session-log-deepseek` 默认关闭**（[ADR-032](./decisions.md)）：`dsh-base` 给每个 profile 都挂这个插件，默认 `enabled: true`，会把会话日志事件（`dsh_session_log` 请求字段）随发往官方 DeepSeek 模型 API 的请求上传。壳起容器时用 `--patch` overlay 把它钉成 `enabled: false`；写不进去就不起。
 - 要放开：建 `/data/local/dsh/state/session-log-deepseek` 再重启容器，之后由 DSH 自己的 Web 开关（设置 → 通用 → 在使用官方模型 API 时上传 Session Log）管。关着的时候事件照样记在本地会话里，放开后会把关期间记的也补传上去。
+
+## 9. ssh 层（2026-12-17，[ADR-033](./decisions.md)）
+
+**可选的第三层 payload**：inbox 里放 `ssh-<ver>.tar.gz` + `ssh.json` 再 `dsh-ctl bootstrap`，才会装 `base/ssh` 并在 `start` 时起 sshd；没放就什么都不变。
+只放 ssh 层也行（node / dsh 的 tarball 装完删了是常见做法）：已就绪的设备只装 ssh 层，两层本体不动；没就绪的设备仍报缺 payload。
+
+- **root + 仅密钥，只听 `127.0.0.1`**（端口取 manifest `runtime.ssh_port`，默认 22）。密码认证、端口转发都是关的；局域网访问留到 2.0.0 / 3.0.0。
+- 授权只有一条路：`dsh-ctl ssh authorize <公钥文件>`（整份文件里有一行不干净就整份拒绝；按「类型 + base64」去重）。模块不生成、不存私钥。
+- 状态在模块域 `/data/local/dsh/ssh`（0700）：`authorized_keys`（0600）、`hostkeys/`（0700，首次启动时在容器里生成 ed25519 + rsa 3072）。
+- `dsh-ctl status` 多一行 `ssh`：`未装` / `running pid … port …` / `stopped`。sshd 起不来只记进 `log/sshd.log`，DSH 不受影响。
+- 127.0.0.1 不是应用之间的边界（设备上任何应用都能连这个端口，挡住它们的只有私钥）；拿到私钥 = 容器里的 root = 宿主上的 root。

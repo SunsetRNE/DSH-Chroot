@@ -2,6 +2,7 @@
 # service.sh —— 壳的**唯一执行者**（ADR-013 决定 A）
 #
 # 动词: boot | start | stop | restart | status | bootstrap [--offline] | install <file> | logs [--tail N] | diag | help
+#         | ssh authorize <公钥文件>
 # 退出码: 0 成功 · 10 已是当前状态 · 20 停止失败 · 30 payload 缺失/校验失败 · 40 切换失败 · 50 版本闸门拒绝
 #         · 60 运行时未就绪（容器起不来 / dsh 没在超时内报出端口；ADR-029）
 #
@@ -49,6 +50,10 @@ PID_STAMP="$RUN_DIR/dsh.pid.stamp"     # 该 pid 的进程启动时刻（/proc/<
 BOOT_FILE="$RUN_DIR/bootstrap.json"
 LOG_FILE="$LOG_DIR/service.log"
 NODE_DIR="$BASE_DIR/node"
+SSH_DIR="$BASE_DIR/ssh"                 # ssh 层（可选，ADR-033）：dropbear / dropbearkey / sftp-server / libtomcrypt / libtommath
+SSH_STATE_DIR="$DSH_ROOT/ssh"           # 模块域里的 ssh 状态：authorized_keys、hostkeys/（0700）
+SSHD_PID_FILE="$RUN_DIR/sshd.pid"
+SSHD_PID_STAMP="$RUN_DIR/sshd.pid.stamp"
 DSH_RUNTIME=${DSH_RUNTIME:-real}
 DSH_FAULT=${DSH_FAULT:-}
 
@@ -56,7 +61,7 @@ DSH_FAULT=${DSH_FAULT:-}
 # diag 的契约是只读（ADR-030）—— 在「什么都没装」的机器上跑一遍也不该留下任何东西（审计 #11）。
 # TMPDIR 指向的目录此时可能还不存在；这几个动词只用 cat / sed / grep，不落临时文件。
 case ${1:-} in
-    boot|start|stop|restart|bootstrap|install)
+    boot|start|stop|restart|bootstrap|install|ssh)
         mkdir -p "$STATE_DIR" "$BASE_DIR" "$INBOX_DIR" "$RUN_DIR" "$LOG_DIR" "$RUN_DIR/tmp" 2>/dev/null || true
         # 开机钩子与 root shell 跑在 umask 0 下：这些目录若是壳自己建的，会落成 777，别人就能往
         # base/ 里换层。显式钉住（与 customize.sh 一致：state/base/inbox 755，run/log 700）。
@@ -169,6 +174,21 @@ layer_ok() {
 }
 
 node_ok() { [ -d "$NODE_DIR" ] && [ -f "$NODE_DIR/.layer" ]; }
+# ssh 层装没装（可选层：inbox 里没有 ssh-*.tar.gz 时 bootstrap 照常成功，sshd 不起）
+ssh_ok() {
+    [ -f "$SSH_DIR/.layer" ] && [ -x "$SSH_DIR/bin/dropbear" ] && [ -x "$SSH_DIR/bin/dropbearkey" ] \
+        && [ -f "$SSH_DIR/bin/sftp-server" ] && [ -f "$SSH_DIR/lib/libtomcrypt.so.1" ] && [ -f "$SSH_DIR/lib/libtommath.so.1" ]
+}
+# run/sshd.pid 是不是本壳起的那个 sshd：启动时刻必须与落盘的一致（与 pid_ours 同一个道理）
+sshd_ours() {
+    _so=$(cat "$SSHD_PID_FILE" 2>/dev/null)
+    [ -n "$_so" ] || return 1
+    case $_so in *[!0-9]*) return 1 ;; esac
+    _sw=$(cat "$SSHD_PID_STAMP" 2>/dev/null)
+    [ -n "$_sw" ] || return 1
+    _sn=$(proc_starttime "$_so")
+    [ -n "$_sn" ] && [ "$_sw" = "$_sn" ]
+}
 
 boot_state() {
     [ -f "$BOOT_FILE" ] || { echo "idle"; return 0; }
@@ -365,6 +385,12 @@ RT_WS_IN=/home/workspace
 RT_WS_PATCH=/etc/dsh-chroot/workspace.patch.yml
 # 容器里给 dsh 的第二个 --patch overlay：会话日志上传默认钉成关（隐私，ADR-032；见 rt_session_log_patch）。
 RT_SL_PATCH=/etc/dsh-chroot/session-log.patch.yml
+# ssh（ADR-033）：层挂到 /opt/dsh/ssh（ro）；模块域的 ssh 状态挂到 /root/.ssh（rw，dropbear 只认这个路径下的
+# authorized_keys）；SFTP 子系统的路径 dropbear 写死为 /usr/lib/sftp-server，rootfs 里没有，壳建符号链接指进层里。
+RT_SSH=$RT_ROOT/ssh
+RT_SSH_STATE_IN=/root/.ssh
+RT_SFTP_LINK=/usr/lib/sftp-server
+RT_SSH_PORT=22
 
 rt_container_rootfs() {
     if [ -n "${DSH_CONTAINER_ROOTFS:-}" ]; then printf '%s\n' "$DSH_CONTAINER_ROOTFS"; return 0; fi
@@ -401,7 +427,7 @@ rt_foreign_mounts() { # $1=rootfs -> 每行一个挂载点
     [ -n "$_r" ] || return 0
     awk -v r="$_r/" '$2 ~ "^" r { print $2 }' "$MOUNTS_FILE" 2>/dev/null | while IFS= read -r _m; do
         case $_m in
-            "$_r$RT_NODE"|"$_r$RT_DSH"|"$_r$RT_HOME_IN"|"$_r$RT_WS_IN"|"$_r/proc"|"$_r/dev"|"$_r/dev/pts") ;;
+            "$_r$RT_NODE"|"$_r$RT_DSH"|"$_r$RT_HOME_IN"|"$_r$RT_WS_IN"|"$_r$RT_SSH"|"$_r$RT_SSH_STATE_IN"|"$_r/proc"|"$_r/dev"|"$_r/dev/pts") ;;
             *) printf '%s\n' "$_m" ;;
         esac
     done
@@ -448,8 +474,9 @@ rt_bind() { # $1=src $2=dst $3=ro|rw
 rt_mounts_down() {
     _r=$(rt_container_rootfs)
     [ -n "$_r" ] || return 0
+    rt_sshd_stop                      # 先停 sshd，再卸它的 /root/.ssh 与 /opt/dsh/ssh
     rt_resolv_down
-    for _m in "$_r$RT_WS_IN" "$_r$RT_HOME_IN" "$_r$RT_DSH" "$_r$RT_NODE" "$_r/dev/pts" "$_r/dev" "$_r/proc"; do
+    for _m in "$_r$RT_SSH_STATE_IN" "$_r$RT_SSH" "$_r$RT_WS_IN" "$_r$RT_HOME_IN" "$_r$RT_DSH" "$_r$RT_NODE" "$_r/dev/pts" "$_r/dev" "$_r/proc"; do
         umount -l "$_m" 2>/dev/null || true
     done
     return 0
@@ -514,6 +541,10 @@ rt_mounts_up() { # $1=rootfs
     rt_bind "$(dsh_dir_of "$_layer")" "$_r$RT_DSH" ro || return 1
     rt_bind "$DSH_HOME_HOST" "$_r$RT_HOME_IN" rw || return 1
     rt_bind "$DSH_WS_HOST" "$_r$RT_WS_IN" rw || return 1
+    if ssh_ok; then
+        rt_bind "$SSH_DIR" "$_r$RT_SSH" ro || return 1
+        rt_bind "$SSH_STATE_DIR" "$_r$RT_SSH_STATE_IN" rw || return 1
+    fi
     mount -t proc proc "$_r/proc" 2>/dev/null || true    # 已被别人挂上是常态，不算错
 
     mount -t tmpfs tmpfs "$_r/dev" 2>/dev/null || { log "runtime: 挂 tmpfs 到 $_r/dev 失败"; return 1; }
@@ -579,8 +610,8 @@ rt_fail() { # $1=原因
 # 值不合法就用默认值 —— 不猜、不让一个坏字段把启动搞崩。
 # 不读的有：extra_args / trusted_hosts（JSON 数组，mksh 里没法稳妥解析）、host（本版固定 127.0.0.1，
 # 局域网访问要另开决定，见 E-L4U-HOST-001 / ADR-006）。模板的 _unwired 里都列着。
-rt_runtime_opts() { # 设置 RT_CMD / RT_PROFILE / RT_PORT
-    RT_CMD=dsh; RT_PROFILE=web; RT_PORT=0
+rt_runtime_opts() { # 设置 RT_CMD / RT_PROFILE / RT_PORT / RT_SSH_PORT
+    RT_CMD=dsh; RT_PROFILE=web; RT_PORT=0; RT_SSH_PORT=22
     [ -n "$MANIFEST_FILE" ] || return 0
     _ro=$(json_field "$MANIFEST_FILE" dsh_cmd)
     case $_ro in ''|*[!A-Za-z0-9._-]*) ;; *) RT_CMD=$_ro ;; esac
@@ -590,6 +621,12 @@ rt_runtime_opts() { # 设置 RT_CMD / RT_PROFILE / RT_PORT
     case $_ro in
         ''|*[!0-9]*|[0-9][0-9][0-9][0-9][0-9][0-9]*) ;;      # 空 / 非数字 / 六位以上：不可信
         *) if [ "$_ro" -le 65535 ]; then RT_PORT=$_ro; fi ;;
+    esac
+    # sshd 的端口（ADR-033）：默认 22；监听地址写死 127.0.0.1（局域网留到 2.0.0 / 3.0.0）。0 不放行。
+    _ro=$(json_num "$MANIFEST_FILE" ssh_port)
+    case $_ro in
+        ''|*[!0-9]*|[0-9][0-9][0-9][0-9][0-9][0-9]*) ;;
+        *) if [ "$_ro" -ge 1 ] && [ "$_ro" -le 65535 ]; then RT_SSH_PORT=$_ro; fi ;;
     esac
     return 0
 }
@@ -613,6 +650,13 @@ rt_prepare_dirs() { # $1=rootfs
     mkdir -p "$_pd$RT_WS_IN" 2>/dev/null || true
     [ "$_pd_had_home" -eq 1 ] || chmod 755 "$_pd/home" 2>/dev/null || true
     chmod 700 "$_pd$RT_WS_IN" 2>/dev/null || true
+    # ssh（ADR-033）：层装了的才准备。模块域的 ssh 状态 700（authorized_keys 600、hostkeys/ 700）；
+    # rootfs 里的两个挂载点：层 755，/root/.ssh 700。
+    if ssh_ok; then
+        mkdir -p "$SSH_STATE_DIR/hostkeys" "$_pd$RT_SSH" "$_pd$RT_SSH_STATE_IN" 2>/dev/null || true
+        chmod 700 "$SSH_STATE_DIR" "$SSH_STATE_DIR/hostkeys" "$_pd$RT_SSH_STATE_IN" 2>/dev/null || true
+        chmod 755 "$_pd$RT_SSH" 2>/dev/null || true
+    fi
 }
 
 # 默认工作区落进工作区挂载点（ADR-031）。DSH 的默认工作区是 <Documents>/deepseek-harness/default-workspace，
@@ -671,6 +715,108 @@ rt_patch_args() {
     return 0
 }
 
+# 停 sshd（ADR-033）。幂等：没起、pid 已被别人复用、连 pid 文件都没有，都只是清掉状态文件。
+rt_sshd_stop() {
+    if sshd_ours; then
+        _ss=$(cat "$SSHD_PID_FILE" 2>/dev/null)
+        kill -TERM "$_ss" 2>/dev/null || true
+        _si=0
+        while [ "$_si" -lt 5 ] && kill -0 "$_ss" 2>/dev/null; do sleep 1; _si=$((_si + 1)); done
+        kill -0 "$_ss" 2>/dev/null && kill -KILL "$_ss" 2>/dev/null || true
+    fi
+    rm -f "$SSHD_PID_FILE" "$SSHD_PID_STAMP" 2>/dev/null || true
+    # 壳建的 sftp 符号链接：只删自己建的那个（指向层里的 sftp-server）
+    _sr=$(rt_container_rootfs)
+    if [ -n "$_sr" ] && [ -L "$_sr$RT_SFTP_LINK" ] \
+       && [ "$(readlink "$_sr$RT_SFTP_LINK" 2>/dev/null)" = "$RT_SSH/bin/sftp-server" ]; then
+        rm -f "$_sr$RT_SFTP_LINK" 2>/dev/null || true
+    fi
+    return 0
+}
+
+# 起 sshd（ADR-033）：dropbear，只听 127.0.0.1，root + 仅密钥。返回非 0 = 没起来（DSH 不受影响）。
+rt_sshd_start() { # $1=rootfs
+    _sr=$1
+    _sl="$LOG_DIR/sshd.log"
+    : >"$_sl" 2>/dev/null || true
+    chmod 600 "$_sl" 2>/dev/null || true
+    # SFTP 子系统：dropbear 写死 /usr/lib/sftp-server，rootfs 里没有 → 符号链接进层里
+    if [ -e "$_sr$RT_SFTP_LINK" ] && [ ! -L "$_sr$RT_SFTP_LINK" ]; then
+        log "runtime: $_sr$RT_SFTP_LINK 已存在且不是符号链接 —— 不动它，sftp 可能不可用"
+    else
+        ln -sfn "$RT_SSH/bin/sftp-server" "$_sr$RT_SFTP_LINK" 2>/dev/null \
+            || log "runtime: 建不了 $_sr$RT_SFTP_LINK，sftp 可能不可用"
+    fi
+    # 预检：层的二进制在容器里能不能加载（缺库就起不来）。-V 把版本打到 **stderr** 再以 0 退出
+    # （真机实测：只看 stdout 会把「加载得好好的」误判成「加载不了」），所以两路输出一起收，认版本行。
+    mkdir -p "$RUN_DIR/tmp" 2>/dev/null || true
+    _svf="$RUN_DIR/tmp/.sshd-version.$$"
+    timeout 20 chroot "$_sr" /usr/bin/env -i PATH="$RT_SSH/bin:/usr/bin:/bin" LD_LIBRARY_PATH="$RT_SSH/lib" \
+        "$RT_SSH/bin/dropbear" -V >"$_svf" 2>&1
+    _svr=$?
+    _sv=$(head -n1 "$_svf" 2>/dev/null)
+    rm -f "$_svf" 2>/dev/null || true
+    case "$_sv" in
+        *Dropbear*) : ;;
+        *)
+            printf 'preflight: dropbear -V 退出码 %s，输出：%s\n' "$_svr" "${_sv:-（空）}" >>"$_sl" 2>/dev/null || true
+            log "runtime: ssh 层的 dropbear 在容器里加载不了（退出码 $_svr；看 $_sl）—— 不起 sshd"
+            return 1
+            ;;
+    esac
+    # 主机密钥：模块域里现成的就用，没有才生成（ed25519 + rsa 3072）。容器里生成（glibc 二进制），写进挂载点。
+    for _hk in ed25519 rsa; do
+        _hf="$SSH_STATE_DIR/hostkeys/dropbear_${_hk}_host_key"
+        if [ ! -s "$_hf" ]; then
+            case $_hk in rsa) _hb="-s 3072" ;; *) _hb="" ;; esac
+            timeout 60 chroot "$_sr" /usr/bin/env -i PATH="$RT_SSH/bin:/usr/bin:/bin" LD_LIBRARY_PATH="$RT_SSH/lib" \
+                "$RT_SSH/bin/dropbearkey" -t "$_hk" $_hb -f "$RT_SSH_STATE_IN/hostkeys/dropbear_${_hk}_host_key" >>"$_sl" 2>&1 \
+                || { log "runtime: 生成 $_hk 主机密钥失败（看 $_sl）"; return 1; }
+        fi
+        chmod 600 "$_hf" 2>/dev/null || true
+    done
+    # -F 前台（pid 就是 dropbear）· -E 日志进 stderr · -m 不显示 motd · -s -g 禁密码（仅密钥）· -K 60 保活
+    # · -T 6 认证次数 · -j -k 禁本地/远程端口转发（容器与宿主共用网络，不做隧道出口）· -p 只听 127.0.0.1
+    # · -r 指定主机密钥（2022.83 是 -r；给了 -r 就不读 /etc/dropbear 的默认路径）。
+    # pid 文件与启动时刻戳写不出来就不起：写不出来 → 停容器时认不出它 → 会留下孤儿 sshd。
+    setsid sh -c 'umask 022; printf "%s\n" "$$" >"$1" || exit 1; awk "{print \$22}" "/proc/$$/stat" >"$2" || exit 1; shift 2; exec "$@"' sh "$SSHD_PID_FILE" "$SSHD_PID_STAMP" \
+        chroot "$_sr" /usr/bin/env -i \
+        PATH="$RT_SSH/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        LD_LIBRARY_PATH="$RT_SSH/lib" HOME=/root \
+        "$RT_SSH/bin/dropbear" -F -E -m -s -g -K 60 -T 6 -j -k -p "127.0.0.1:$RT_SSH_PORT" \
+        -r "$RT_SSH_STATE_IN/hostkeys/dropbear_ed25519_host_key" \
+        -r "$RT_SSH_STATE_IN/hostkeys/dropbear_rsa_host_key" \
+        </dev/null >>"$_sl" 2>&1 &
+    rt_sshd_wait 10
+}
+
+# 等 sshd 真的在 127.0.0.1:<port> 上听（端口被占时 dropbear 会立刻退出）。/proc/net/tcp 是宿主的（网络共享）。
+# 三种情况要分清 —— 真机 2026-12-17 踩过：刚 fork 出去时 pid 文件**还没写出来**，把「文件不存在」当成
+# 「sshd 立刻退出了」会删掉 pid 文件、判失败，sshd 却照常起来 → 停容器时认不出它，留下孤儿（占着 22 端口）。
+#   ① pid 文件还没出现（正在写）→ 继续等；② 有了 pid、进程没了 → 真退出了（端口被占）→ 失败；
+#   ③ 进程在、端口在听 → 就绪。RT_TCP_FILE 只是给契约测试换掉 /proc/net/tcp 用。
+rt_sshd_wait() { # $1=最多等几秒
+    _sx=$(awk -v p="$RT_SSH_PORT" 'BEGIN { printf "%04X", p }')
+    _si=0
+    while [ "$_si" -lt "$1" ]; do
+        _sp=$(cat "$SSHD_PID_FILE" 2>/dev/null)
+        if [ -z "$_sp" ]; then
+            :
+        elif ! kill -0 "$_sp" 2>/dev/null; then
+            log "runtime: sshd 立刻退出了（127.0.0.1:$RT_SSH_PORT 被占？看 $_sl）"
+            rm -f "$SSHD_PID_FILE" "$SSHD_PID_STAMP" 2>/dev/null || true
+            return 1
+        elif awk -v a="0100007F:$_sx" '$2 == a && $4 == "0A" { found = 1 } END { exit !found }' "${RT_TCP_FILE:-/proc/net/tcp}" 2>/dev/null; then
+            log "runtime: sshd 就绪 pid=$_sp port=$RT_SSH_PORT（root + 仅密钥，只听 127.0.0.1）"
+            return 0
+        fi
+        sleep 1; _si=$((_si + 1))
+    done
+    log "runtime: sshd $1s 内没在 127.0.0.1:$RT_SSH_PORT 上听（看 $_sl）"
+    rt_sshd_stop
+    return 1
+}
+
 rt_real_start() {
     rt_runtime_opts
     _r=$(rt_container_rootfs)
@@ -698,6 +844,10 @@ rt_real_start() {
     rt_resolv_up "$_r" || log "runtime: ⚠️ 容器里没有可用的 /etc/resolv.conf，DNS 不可用"
     if _fsum=$(rt_foreign_summary "$_r"); then
         log "runtime: ⚠️ rootfs 下有 $_fsum 壳没登记的挂载（chroot-distro 的 android-bind？）—— 容器里的进程能碰到它们"
+    fi
+    # sshd 与 DSH 谁先起都行；放在 DSH 前面：DSH 起不来时还能 ssh 进去看。sshd 起不来不算 DSH 起不来。
+    if ssh_ok; then
+        rt_sshd_start "$_r" || log "runtime: ⚠️ sshd 没起来（看 $LOG_DIR/sshd.log）；DSH 不受影响"
     fi
 
     rm -f "$RUN_DIR/.boot.fifo" "$RUN_DIR/.boot.res" 2>/dev/null || true
@@ -904,6 +1054,14 @@ do_status() {
     else
         printf 'workspace : 未建（起容器时创建）\n'
     fi
+    rt_runtime_opts
+    if ! ssh_ok; then
+        printf 'ssh       : 未装（可选层：inbox 里放 ssh-*.tar.gz + ssh.json 再 bootstrap）\n'
+    elif sshd_ours; then
+        printf 'ssh       : running pid %s port %s（127.0.0.1，仅密钥）\n' "$(cat "$SSHD_PID_FILE" 2>/dev/null)" "$RT_SSH_PORT"
+    else
+        printf 'ssh       : stopped（port %s）\n' "$RT_SSH_PORT"
+    fi
     if [ -f "$RUN_DIR/layers-rw" ]; then
         printf 'layers    : rw（只读挂载失败：版本层完整性保护缺失，见 ADR-009/ADR-029）\n'
     fi
@@ -944,6 +1102,16 @@ install_node_layer() { # $1=tarball $2=版本 $3=sha256（写进 .layer，下次
     printf '{"layer":"node","version":"%s","sha256":"%s"}\n' "$2" "${3-}" >"$_sn/.layer" 2>/dev/null || true
     chmod 644 "$_sn/.layer" 2>/dev/null || true
     promote_layer "$_sn" "$NODE_DIR"
+}
+
+install_ssh_layer() { # $1=tarball $2=版本 $3=sha256（写进 .layer，下次自举靠它对账）
+    _ss="$BASE_DIR/.staging-ssh"
+    rm -rf "$_ss" 2>/dev/null || true
+    mkdir -p "$_ss" 2>/dev/null || true
+    tar -xzf "$1" -C "$_ss" 2>/dev/null || return 1
+    printf '{"layer":"ssh","version":"%s","sha256":"%s"}\n' "$2" "${3-}" >"$_ss/.layer" 2>/dev/null || true
+    chmod 644 "$_ss/.layer" 2>/dev/null || true
+    promote_layer "$_ss" "$SSH_DIR"
 }
 
 # 校验链①：旁挂清单必须存在、schema/layer 要认得、sha256 要对得上。
@@ -991,13 +1159,20 @@ layer_meta_check() { # $1=kind $2=tarball $3=旁挂清单 -> 0 一致 / 1 不一
         rm -rf "$_us" 2>/dev/null || true
         return 1
     fi
-    if [ "$_uk" = node ]; then
-        _ua="version=$(json_field "$_um" version) pnpm=$(json_field "$_um" pnpm)"
-        _ub="version=$(json_field "$_uj" version) pnpm=$(json_field "$_uj" pnpm)"
-    else
-        _ua="baked=$(json_field "$_um" baked)"
-        _ub="baked=$(json_field "$_uj" baked)"
-    fi
+    case $_uk in
+        node)
+            _ua="version=$(json_field "$_um" version) pnpm=$(json_field "$_um" pnpm)"
+            _ub="version=$(json_field "$_uj" version) pnpm=$(json_field "$_uj" pnpm)"
+            ;;
+        ssh)
+            _ua="version=$(json_field "$_um" version)"
+            _ub="version=$(json_field "$_uj" version)"
+            ;;
+        *)
+            _ua="baked=$(json_field "$_um" baked)"
+            _ub="baked=$(json_field "$_uj" baked)"
+            ;;
+    esac
     if [ "$_ua" != "$_ub" ]; then
         log "$_uk 层归档内 meta 与旁挂清单不一致：归档 [$_ua] / 清单 [$_ub]"
         rm -rf "$_us" 2>/dev/null || true
@@ -1028,20 +1203,109 @@ prune_layers() { # $1=换层前的 active（可空）
     return 0
 }
 
+# ssh 层（可选，ADR-033）的校验链：① 旁挂清单 sha256 ② 归档内 meta 与清单对账 ③ 版本号合法
+# ④ manifest.layers 的 base/ssh（没有这一行 / 还是 REPLACE_ME → 跳过并明说）。通过后把版本写进 _ssh_ver，
+# 失败时把原因写进 _ssh_err 并已经 log + mark，调用方直接 return 30。
+ssh_layer_verify() { # $1=tarball $2=sha256
+    _sv_tar=$1
+    _sv_sha=$2
+    _ssh_err=""
+    verify_sidecar ssh "$_sv_tar" "$_sv_sha" || { _ssh_err="sha256-mismatch"; mark "BOOTSTRAP verify-failed"; return 30; }
+    layer_meta_check ssh "$_sv_tar" "$INBOX_DIR/ssh.json" || { _ssh_err="meta-mismatch"; mark "BOOTSTRAP verify-failed"; return 30; }
+    _ssh_ver=$(json_field "$INBOX_DIR/ssh.json" version)
+    if ! ver_ok "$_ssh_ver"; then
+        _ssh_err="version-invalid"
+        log "ssh.json 的 version 不是合法版本号（${_ssh_ver:-空}）"
+        mark "BOOTSTRAP verify-failed"; return 30
+    fi
+    if [ -n "$MANIFEST_FILE" ] && [ "$(json_bool "$MANIFEST_FILE" verify_layer_hashes)" != "false" ]; then
+        _sv_m=$(json_field "$MANIFEST_FILE" "base/ssh")
+        _sv_m=${_sv_m#sha256:}
+        if [ -z "$_sv_m" ]; then
+            log "manifest.layers 里没有 base/ssh → 跳过 ssh 层的清单比对（发布前把它填上，与 node / dsh 同样对待）"
+        elif [ "$_sv_m" = "REPLACE_ME" ]; then
+            log "manifest.layers 的 base/ssh 还是 REPLACE_ME（开发包）→ 跳过 ssh 层的清单比对"
+        elif [ "$_sv_m" != "$_sv_sha" ]; then
+            _ssh_err="sha256-mismatch"
+            log "ssh 层与 manifest.layers 不符：base/ssh 清单 $_sv_m 实得 $_sv_sha"
+            mark "BOOTSTRAP verify-failed"; return 30
+        else
+            log "ssh 层 sha256 与 manifest.layers 一致"
+        fi
+    fi
+    return 0
+}
+
+# ssh 层装进 base/ssh：已装层的版本与内容哈希都和 inbox 的 tarball 相同才复用（与 Node 层同一个规矩）。
+# 失败时已经 mark，调用方直接 return 40。
+ssh_layer_install() { # $1=tarball $2=sha256
+    _si_ver=$(json_field "$SSH_DIR/.layer" version)
+    _si_sha=$(json_field "$SSH_DIR/.layer" sha256)
+    if ssh_ok && [ -n "$_si_ver" ] && [ "$_si_ver" = "$_ssh_ver" ] \
+        && [ -n "$2" ] && [ "$2" = "$_si_sha" ]; then
+        log "ssh 层已是 $_si_ver（sha256 与 inbox 一致），复用（不重装）"
+        chmod 644 "$SSH_DIR/.layer" 2>/dev/null || true
+    else
+        if ! install_ssh_layer "$1" "$_ssh_ver" "$2"; then
+            log "ssh 层安装失败（解包或切换）"
+            mark "BOOTSTRAP switch-failed"; return 40
+        fi
+    fi
+    return 0
+}
+
 do_bootstrap() {
     _offline=0
     for a in "$@"; do [ "$a" = "--offline" ] && _offline=1; done
 
     _node_tar=$(first_match "$INBOX_DIR/node-*.tar.gz") || _node_tar=""
     _dsh_tar=$(first_match "$INBOX_DIR/dsh-*.tar.gz") || _dsh_tar=""
+    _ssh_tar=$(first_match "$INBOX_DIR/ssh-*.tar.gz") || _ssh_tar=""      # 可选层（ADR-033）
+    _ssh_ver=""
     _ready=0
     [ "$(boot_state)" = "ready" ] && _ready=1
+    _ssh_sha=""
+    [ -n "$_ssh_tar" ] && _ssh_sha=$(sha256sum "$_ssh_tar" 2>/dev/null | cut -d' ' -f1)
+    # inbox 里新放了一份 ssh 层（已装的那份哈希对不上）也算「没就绪」，要走到下面去装
+    _ssh_same=1
+    if [ -n "$_ssh_tar" ] && { [ -z "$_ssh_sha" ] || [ "$_ssh_sha" != "$(json_field "$SSH_DIR/.layer" sha256)" ]; }; then
+        _ssh_same=0
+    fi
 
     if [ -z "$_node_tar" ] || [ -z "$_dsh_tar" ]; then
         if [ "$_ready" -eq 1 ]; then
             # 装完就把 inbox 里的 tarball 删掉省空间是常见做法：已装层保留，不算缺件
-            log "inbox 里没有完整的 payload，已装层保留；要换层就把四个文件都放回 inbox"
-            mark "BOOTSTRAP already-ready"; return 10
+            if [ -z "$_ssh_tar" ]; then
+                log "inbox 里没有完整的 payload，已装层保留；要换层就把四个文件都放回 inbox"
+                mark "BOOTSTRAP already-ready"; return 10
+            fi
+            if [ "$_ssh_same" -eq 1 ]; then
+                log "inbox 里没有 node / dsh 的 tarball（已装层保留），ssh 层与已装的一致：already ready"
+                mark "BOOTSTRAP already-ready"; return 10
+            fi
+            # inbox 里只有 ssh 层（node / dsh 的 tarball 早删了）：node / dsh 一律不动，单独走 ssh 那条链。
+            # 先校验、后停实例、再装 —— 校验不过时正在跑的容器不受影响，bootstrap.json 也保持原样
+            # （verify_sidecar 会往里写 failed，那说的是 node / dsh，不是这里）。
+            log "inbox 里只有 ssh 层：只装 ssh 层，node / dsh 不动"
+            _sb_keep=""
+            [ -f "$BOOT_FILE" ] && _sb_keep=$(cat "$BOOT_FILE" 2>/dev/null)
+            if ! ssh_layer_verify "$_ssh_tar" "$_ssh_sha"; then
+                if [ -n "$_sb_keep" ]; then
+                    printf '%s\n' "$_sb_keep" >"$BOOT_FILE" 2>/dev/null || true
+                    chmod 600 "$BOOT_FILE" 2>/dev/null || true
+                fi
+                return 30
+            fi
+            if pid_alive; then
+                log "有活跃实例，先停再换层"
+                do_stop >/dev/null 2>&1
+                if pid_alive; then
+                    log "停不掉活跃实例，ssh 层没装"; mark "BOOTSTRAP stop-failed"; return 20
+                fi
+            fi
+            ssh_layer_install "$_ssh_tar" "$_ssh_sha" || return 40
+            log "bootstrap 完成（只装了 ssh 层）：ssh=$_ssh_ver"
+            mark "BOOTSTRAP ok"; return 0
         fi
         boot_write running downloading 0 "" ""
         if [ "$_offline" -eq 1 ]; then
@@ -1062,7 +1326,7 @@ do_bootstrap() {
     _cur_node_sha=$(json_field "$NODE_DIR/.layer" sha256)
     _cur_dsh_sha=$(json_field "$(dsh_dir_of "$(active_layer 2>/dev/null || true)")/.layer" sha256)
     if [ "$_ready" -eq 1 ] && [ -n "$_node_sha" ] && [ "$_node_sha" = "$_cur_node_sha" ] \
-        && [ -n "$_dsh_sha" ] && [ "$_dsh_sha" = "$_cur_dsh_sha" ]; then
+        && [ -n "$_dsh_sha" ] && [ "$_dsh_sha" = "$_cur_dsh_sha" ] && [ "$_ssh_same" -eq 1 ]; then
         log "bootstrap already ready"; mark "BOOTSTRAP already-ready"; return 10
     fi
     if [ "$_ready" -eq 1 ]; then
@@ -1094,6 +1358,11 @@ do_bootstrap() {
         boot_write failed verifying 40 "version-invalid" ""
         log "node.json 的 version 不是合法版本号（${_node_ver:-空}）—— 不拿它拼路径"
         mark "BOOTSTRAP verify-failed"; return 30
+    fi
+    # ssh 层（可选，ADR-033）：inbox 里有就按同一套校验链走；没有就跳过，不算缺件。
+    if [ -n "$_ssh_tar" ]; then
+        ssh_layer_verify "$_ssh_tar" "$_ssh_sha" \
+            || { [ -n "$_ssh_err" ] && boot_write failed verifying 40 "$_ssh_err" ""; return 30; }
     fi
 
     # manifest.layers：模块包带的层哈希（guards.verify_layer_hashes）。带真值就必须对得上；
@@ -1146,6 +1415,16 @@ do_bootstrap() {
         fi
     fi
 
+    # --- ssh 层（可选）：版本与内容哈希都对得上才复用，和 Node 层同一个规矩 ---
+    if [ -n "$_ssh_tar" ]; then
+        ssh_layer_install "$_ssh_tar" "$_ssh_sha" \
+            || { boot_write failed unpacking 70 "switch-failed" ""; return 40; }
+    elif [ -d "$SSH_DIR" ]; then
+        log "inbox 里没有 ssh-*.tar.gz，已装的 ssh 层保留"
+    else
+        log "inbox 里没有 ssh-*.tar.gz，base/ssh 也没有：sshd 不会起（可选层，ADR-033）"
+    fi
+
     # 换层前那一层：清理时要留着当回退目标
     _prev_layer=$(active_layer 2>/dev/null || true)
 
@@ -1170,7 +1449,7 @@ do_bootstrap() {
 
     boot_write ready ready 100 "" "$_ver"
     prune_layers "$_prev_layer"
-    log "bootstrap 完成：node=$_node_ver dsh=$_ver"
+    log "bootstrap 完成：node=$_node_ver dsh=$_ver${_ssh_ver:+ ssh=$_ssh_ver}"
     mark "BOOTSTRAP ok"; return 0
 }
 
@@ -1185,8 +1464,9 @@ do_install() {
     case $_b in
         node-*.tar.gz) _kind=node ;;
         dsh-*.tar.gz)  _kind=dsh ;;
-        node.json|dsh.json) _kind=json ;;
-        *) log "install: 只接受 node-*.tar.gz / dsh-*.tar.gz / node.json / dsh.json（看的是文件名：$_b）"; mark "INSTALL bad-arg"; return 30 ;;
+        ssh-*.tar.gz)  _kind=ssh ;;
+        node.json|dsh.json|ssh.json) _kind=json ;;
+        *) log "install: 只接受 node-*.tar.gz / dsh-*.tar.gz / ssh-*.tar.gz / node.json / dsh.json / ssh.json（看的是文件名：$_b）"; mark "INSTALL bad-arg"; return 30 ;;
     esac
     # 先拷到临时名，成功了才轮换：cp 失败（空间不够 / 源文件读不了）时 inbox 里的旧件原封不动。
     # 旧实现先 rm 旧 tarball 再 cp，cp 一失败 inbox 就空了。代价是峰值空间 = 旧 + 新。
@@ -1205,6 +1485,7 @@ do_install() {
     case $_kind in
         node) for _old in "$INBOX_DIR"/node-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
         dsh)  for _old in "$INBOX_DIR"/dsh-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
+        ssh)  for _old in "$INBOX_DIR"/ssh-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
     esac
     if ! mv -f "$_tmp" "$INBOX_DIR/$_b" 2>/dev/null; then
         rm -f "$_tmp" 2>/dev/null || true
@@ -1404,7 +1685,64 @@ do_diag() {
     return 1
 }
 
-usage() { sed -n '2,18p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; mark "HELP ok"; return 0; }
+# dsh-ctl ssh authorize <公钥文件>：把公钥写进模块域的 authorized_keys（ADR-033）。
+# 只收「干净的公钥行」：<类型> <base64> [注释]。带 options（command=…、no-pty…）的行、类型不认识的、
+# base64 不合法的，一律整份拒绝、一个字节都不写 —— 文件里有一行不对就不放行。
+do_ssh() {
+    _sub=${1:-}
+    [ "$#" -gt 0 ] && shift
+    if [ "$_sub" != authorize ]; then
+        log "ssh: 只认 ssh authorize <公钥文件>（收到: ${_sub:-<空>}）"; mark "SSH bad-arg"; return 30
+    fi
+    _kf=${1:-}
+    if [ -z "$_kf" ] || [ -L "$_kf" ] || [ ! -f "$_kf" ]; then
+        log "ssh authorize: 公钥文件不存在、是符号链接或不是普通文件: ${_kf:-<空>}"; mark "SSH bad-arg"; return 30
+    fi
+    _ksize=$(wc -c <"$_kf" 2>/dev/null | tr -d ' ')
+    case $_ksize in ''|*[!0-9]*) _ksize=0 ;; esac
+    if [ "$_ksize" -lt 32 ] || [ "$_ksize" -gt 16384 ]; then
+        log "ssh authorize: 文件大小不对（$_ksize 字节；要的是 authorized_keys 格式的公钥，≤ 16 KiB）"; mark "SSH bad-arg"; return 30
+    fi
+    _kt_re='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) [A-Za-z0-9+/]+=*([[:space:]].*)?$'
+    _cnt=$(awk -v re="$_kt_re" '
+        /^[[:space:]]*$/ || /^#/ { next }
+        { n++; if ($0 ~ re) ok++; else bad++ }
+        END { printf "%d %d %d\n", n, ok + 0, bad + 0 }' "$_kf" 2>/dev/null)
+    _n=${_cnt%% *}; _rest=${_cnt#* }; _okc=${_rest%% *}; _badc=${_rest#* }
+    case $_n in ''|*[!0-9]*) _n=0 ;; esac
+    case $_okc in ''|*[!0-9]*) _okc=0 ;; esac
+    case $_badc in ''|*[!0-9]*) _badc=0 ;; esac
+    if [ "$_n" -eq 0 ] || [ "$_badc" -gt 0 ]; then
+        log "ssh authorize: 拒绝 —— 共 $_n 行，其中 $_badc 行不是干净的公钥（带 options / 类型不认识 / base64 不合法）；什么都没写"
+        mark "SSH bad-key"; return 30
+    fi
+    mkdir -p "$SSH_STATE_DIR" 2>/dev/null || true
+    chmod 700 "$SSH_STATE_DIR" 2>/dev/null || true
+    _ak="$SSH_STATE_DIR/authorized_keys"
+    if [ ! -f "$_ak" ]; then ( umask 077; : >"$_ak" ) 2>/dev/null || { log "ssh authorize: 建不了 $_ak"; mark "SSH failed"; return 30; }; fi
+    chmod 600 "$_ak" 2>/dev/null || true
+    _tmp="$RUN_DIR/tmp/.ssh-authorize.$$"
+    awk -v re="$_kt_re" '/^[[:space:]]*$/ || /^#/ { next } $0 ~ re { print }' "$_kf" >"$_tmp" 2>/dev/null \
+        || { rm -f "$_tmp" 2>/dev/null; log "ssh authorize: 读不了 $_kf"; mark "SSH failed"; return 30; }
+    # 已经有了的不重复写（按 类型+base64 认；同一份文件里重复的也只写一次）
+    _new="$RUN_DIR/tmp/.ssh-authorize-new.$$"
+    # 已有的先读进 seen（getline：authorized_keys 是空文件时 NR==FNR 会把新行全当成「已存在」）
+    awk -v ak="$_ak" '
+        BEGIN { while ((getline line < ak) > 0) { split(line, f, " "); seen[f[1] " " f[2]] = 1 } }
+        { k = $1 " " $2; if (!(k in seen)) { print; seen[k] = 1 } }' "$_tmp" >"$_new" 2>/dev/null \
+        || { rm -f "$_tmp" "$_new" 2>/dev/null; log "ssh authorize: 对账失败"; mark "SSH failed"; return 30; }
+    _added=$(wc -l <"$_new" 2>/dev/null | tr -d ' ')
+    case $_added in ''|*[!0-9]*) _added=0 ;; esac
+    if [ "$_added" -gt 0 ]; then
+        ( umask 077; cat "$_new" >>"$_ak" ) 2>/dev/null || { rm -f "$_tmp" "$_new" 2>/dev/null; log "ssh authorize: 写 $_ak 失败"; mark "SSH failed"; return 30; }
+    fi
+    rm -f "$_tmp" "$_new" 2>/dev/null || true
+    chmod 600 "$_ak" 2>/dev/null || true
+    log "ssh authorize: 新增 $_added 把、已存在 $((_okc - _added)) 把（共 $_okc 行公钥）→ $_ak"
+    mark "SSH ok"; return 0
+}
+
+usage() { sed -n '2,19p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; mark "HELP ok"; return 0; }
 
 main() {
     _verb=${1:-}
@@ -1427,6 +1765,7 @@ main() {
         diag) do_diag ;;
         bootstrap) do_bootstrap "$@" ;;
         install) do_install "$@" ;;
+        ssh) do_ssh "$@" ;;
         logs) do_logs "$@" ;;
         help|--help|-h|"") usage ;;
         *) log "未知动词: $_verb"; mark "ERROR bad-verb"; return 2 ;;

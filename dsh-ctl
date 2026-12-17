@@ -19,6 +19,7 @@
 #     boot | start | stop | restart | status | logs [--tail N]
 #     bootstrap [--offline] | install <file> | help
 #     diag
+#     ssh authorize <公钥文件>                      ← 把一把公钥写进模块域的 authorized_keys
 #     repair | rebuild | upgrade <ver> | purge      ← 尚未实现，会明确报出来
 #
 # cgroup 搬家是 **best-effort + 必须报实情**（ADR-019 决定 B）：
@@ -118,7 +119,7 @@ cgroup_move() {
 # ---------- 动词校验 ----------
 _verb=${1:-}
 case $_verb in
-    boot|start|stop|restart|status|bootstrap|install|logs|diag|help|--help|-h|"") ;;
+    boot|start|stop|restart|status|bootstrap|install|logs|diag|ssh|help|--help|-h|"") ;;
     repair|rebuild|upgrade|purge)
         audit "$_verb"
         printf 'dsh-ctl: 动词 "%s" 尚未实现（ADR-019 里已定，实现排在 service.sh 之后）\n' "$_verb" >&2
@@ -126,7 +127,7 @@ case $_verb in
         ;;
     *)
         audit "ERROR:$_verb"
-        printf 'dsh-ctl: 未知动词 "%s"。可用: boot start stop restart status bootstrap install logs diag help\n' "$_verb" >&2
+        printf 'dsh-ctl: 未知动词 "%s"。可用: boot start stop restart status bootstrap install logs diag ssh help\n' "$_verb" >&2
         exit 2
         ;;
 esac

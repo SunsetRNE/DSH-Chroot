@@ -12,10 +12,12 @@
 # --patch overlay）和 /home/workspace 挂载点（生产环境由模块保留），收尾时把**自己建的**撤掉。
 #
 # 用法:
-#   sh tools/verify-runtime.sh <容器rootfs> <node层目录> <dsh层目录>
+#   sh tools/verify-runtime.sh <容器rootfs> <node层目录> <dsh层目录> [ssh层目录]
 # 例:
 #   sh tools/verify-runtime.sh /data/local/chroot-distro/ubuntu \
 #       /data/local/dsh/base/node /data/local/dsh/base/dsh-0.3.0-rc.2
+#   给了第 4 个参数就带上可选的 ssh 层（ADR-033）：多验 sshd（只听 127.0.0.1:22、仅密钥）、主机密钥、
+#   /root/.ssh 挂载、sftp 符号链接；不给就完全不碰 ssh（不装层时 sshd 本来就不起）。
 #
 # 退出码: 0=全通过  1=有断言失败  2=参数/环境不对
 #
@@ -35,6 +37,7 @@ fi
 ROOTFS=$1
 NODE_DIR=$2
 DSH_DIR=$3
+SSH_DIR=${4:-}                       # 可选：ssh 层目录（不给 = 不验 ssh）
 HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 REPO=$(dirname "$HERE")
 SVC="$REPO/service.sh"
@@ -65,22 +68,39 @@ VER=$(layer_version "$DSH_DIR")
 [ -n "$VER" ] || { echo "$DSH_DIR/.layer 里读不到 version——先 bootstrap；本脚本不代写 .layer（那会改到真实层）" >&2; exit 2; }
 NODE_FP=$(fingerprint "$NODE_DIR/.layer")
 DSH_FP=$(fingerprint "$DSH_DIR/.layer")
+SSH_VER=""
+SSH_FP=""
+if [ -n "$SSH_DIR" ]; then
+    SSH_VER=$(layer_version "$SSH_DIR")
+    [ -n "$SSH_VER" ] || { echo "$SSH_DIR/.layer 里读不到 version——先装 ssh 层；本脚本不代写 .layer" >&2; exit 2; }
+    for _f in bin/dropbear bin/dropbearkey bin/sftp-server lib/libtomcrypt.so.1 lib/libtommath.so.1; do
+        [ -e "$SSH_DIR/$_f" ] || { echo "ssh 层缺 $SSH_DIR/$_f" >&2; exit 2; }
+    done
+    SSH_FP=$(fingerprint "$SSH_DIR/.layer")
+fi
 
 T=/data/local/tmp/dsh-rt-probe.$$
-mkdir -p "$T/base/node" "$T/base/dsh-$VER" "$T/data" "$T/inbox" "$T/run" "$T/log" 2>/dev/null || {
+mkdir -p "$T/base/node" "$T/base/dsh-$VER" "$T/base/ssh" "$T/data" "$T/inbox" "$T/run" "$T/log" 2>/dev/null || {
     echo "建临时 DSH_ROOT 失败：$T" >&2; exit 2
 }
 # rootfs 里这两样若本来就有（模块已经起过容器），收尾时不撤
 HAD_WS_DIR=0; [ -d "$ROOTFS/home/workspace" ] && HAD_WS_DIR=1
 HAD_WS_PATCH=0; [ -e "$ROOTFS/etc/dsh-chroot" ] && HAD_WS_PATCH=1
+# ssh 层的两个挂载点同理（真正的容器若已装 ssh 层并起过，它们本来就在）
+HAD_SSH_MP=0; [ -d "$ROOTFS/opt/dsh/ssh" ] && HAD_SSH_MP=1
+HAD_SSH_STATE=0; [ -d "$ROOTFS/root/.ssh" ] && HAD_SSH_STATE=1
 set --
 mount --bind "$NODE_DIR" "$T/base/node" 2>/dev/null || { echo "bind node 层失败" >&2; exit 2; }
 mount --bind "$DSH_DIR" "$T/base/dsh-$VER" 2>/dev/null || { echo "bind dsh 层失败" >&2; exit 2; }
+[ -z "$SSH_DIR" ] || mount --bind "$SSH_DIR" "$T/base/ssh" 2>/dev/null || { echo "bind ssh 层失败" >&2; exit 2; }
 
 cleanup() {
     DSH_ROOT=$T DSH_RUNTIME=real sh "$SVC" stop >/dev/null 2>&1
     umount -l "$T/base/dsh-$VER" 2>/dev/null
     umount -l "$T/base/node" 2>/dev/null
+    [ -z "$SSH_DIR" ] || umount -l "$T/base/ssh" 2>/dev/null
+    [ "$HAD_SSH_STATE" = 1 ] || rmdir "$ROOTFS/root/.ssh" 2>/dev/null
+    [ "$HAD_SSH_MP" = 1 ] || rmdir "$ROOTFS/opt/dsh/ssh" 2>/dev/null
     [ "$HAD_WS_PATCH" = 1 ] || {
         rm -f "$ROOTFS/etc/dsh-chroot/workspace.patch.yml" "$ROOTFS/etc/dsh-chroot/session-log.patch.yml" 2>/dev/null
         rmdir "$ROOTFS/etc/dsh-chroot" 2>/dev/null
@@ -96,6 +116,7 @@ printf '%s\n' "$VER" >"$T/active"
 
 echo "== 环境 =="
 printf '  rootfs=%s\n  node=%s (%s)\n  dsh=%s (%s)\n' "$ROOTFS" "$NODE_DIR" "$NODE_VER" "$DSH_DIR" "$VER"
+[ -z "$SSH_DIR" ] || printf '  ssh=%s (%s)\n' "$SSH_DIR" "$SSH_VER"
 
 echo
 echo "== 1) start（real 分支） =="
@@ -221,6 +242,63 @@ else
     no "dsh 没认这两个 overlay" "has=$_has sl_off=$_sl_off；相关行: $(printf '%s\n' "$_dump" | grep -n 'workspace-controller\|session-log-deepseek\|dsh-chroot\|documentsDirectory' | head -10 | tr '\n' '|')"
 fi
 
+if [ -n "$SSH_DIR" ]; then
+    echo
+    echo "== 6b) ssh 层（ADR-033）：sshd、监听、主机密钥、/root/.ssh、sftp =="
+    SPID=$(cat "$T/run/sshd.pid" 2>/dev/null)
+    # 注意：不能写 kill -0 "${SPID:-0}" —— pid 0 是「自己的进程组」，没有 pid 文件时也会「成功」
+    if [ -n "$SPID" ] && kill -0 "$SPID" 2>/dev/null; then ok "sshd 在跑（pid $SPID）"
+    else no "sshd 没起来" "pid=${SPID:-空}；sshd.log: $(tail -n 3 "$T/log/sshd.log" 2>/dev/null | tr '\n' '|')"; fi
+    # 只听 127.0.0.1:22：/proc/net/tcp 里有 0100007F:0016 的 LISTEN（0A），且没有 0.0.0.0:22 / [::]:22
+    _lp=$(awk '$2 == "0100007F:0016" && $4 == "0A" { n++ } END { print n + 0 }' /proc/net/tcp 2>/dev/null)
+    _wp=$(awk '$2 == "00000000:0016" && $4 == "0A" { n++ } END { print n + 0 }' /proc/net/tcp 2>/dev/null)
+    _w6=$(awk '$2 ~ /:0016$/ && $4 == "0A" { n++ } END { print n + 0 }' /proc/net/tcp6 2>/dev/null)
+    if [ "$_lp" = "1" ] && [ "$_wp" = "0" ] && [ "$_w6" = "0" ]; then
+        ok "只听 127.0.0.1:22（没有 0.0.0.0:22，也没有 [::]:22）"
+    else
+        no "监听地址不对" "127.0.0.1=$_lp 0.0.0.0=$_wp IPv6=$_w6"
+    fi
+    _cmd=$(tr '\0' ' ' <"/proc/${SPID:-0}/cmdline" 2>/dev/null)
+    case " $_cmd " in
+        *' -s '*) _nos=1 ;; *) _nos=0 ;;
+    esac
+    case " $_cmd " in
+        *' -p 127.0.0.1:22 '*) _addr=1 ;; *) _addr=0 ;;
+    esac
+    case " $_cmd " in
+        *' -j -k '*) _nofwd=1 ;; *) _nofwd=0 ;;
+    esac
+    if [ "$_nos" = 1 ] && [ "$_addr" = 1 ] && [ "$_nofwd" = 1 ]; then
+        ok "命令行带 -s（禁密码）、-j -k（禁端口转发）与 -p 127.0.0.1:22"
+    else
+        no "sshd 命令行不对" "cmd=$_cmd"
+    fi
+    for _k in ed25519 rsa; do
+        _kf="$T/ssh/hostkeys/dropbear_${_k}_host_key"
+        if [ -s "$_kf" ] && [ "$(stat -c %a "$_kf" 2>/dev/null)" = "600" ]; then ok "主机密钥 $_k 存在，0600"
+        else no "主机密钥 $_k 不对" "mode=$(stat -c %a "$_kf" 2>/dev/null || echo 无)"; fi
+    done
+    [ "$(stat -c %a "$T/ssh" 2>/dev/null)" = "700" ] && ok "模块域 ssh 状态目录 0700"         || no "模块域 ssh 状态目录权限不对" "$(stat -c %a "$T/ssh" 2>/dev/null)"
+    [ "$(stat -c %a "$T/ssh/hostkeys" 2>/dev/null)" = "700" ] && ok "hostkeys/ 0700"         || no "hostkeys/ 权限不对" "$(stat -c %a "$T/ssh/hostkeys" 2>/dev/null)"
+    # /opt/dsh/ssh：ro + 同一份目录（inode）；/root/.ssh：rw + 同一个 inode
+    _m=$(grep " $ROOTFS/opt/dsh/ssh " /proc/mounts 2>/dev/null | tail -n1 | cut -d' ' -f4)
+    if [ "$(stat -c %i "$T/base/ssh" 2>/dev/null)" = "$(stat -c %i "$ROOTFS/opt/dsh/ssh" 2>/dev/null)" ]; then
+        case ",$_m," in *,ro,*) ok "层挂载：/opt/dsh/ssh（ro）" ;; *) no "/opt/dsh/ssh 不是 ro" "flags=$_m" ;; esac
+    else
+        no "/opt/dsh/ssh 不是 ssh 层那份目录"
+    fi
+    _m=$(grep " $ROOTFS/root/.ssh " /proc/mounts 2>/dev/null | tail -n1 | cut -d' ' -f4)
+    if [ "$(stat -c %i "$T/ssh" 2>/dev/null)" = "$(stat -c %i "$ROOTFS/root/.ssh" 2>/dev/null)" ]; then
+        case ",$_m," in *,rw,*) ok "状态挂载：$T/ssh → /root/.ssh（rw）" ;; *) no "/root/.ssh 不是 rw" "flags=$_m" ;; esac
+    else
+        no "/root/.ssh 不是模块域的 ssh 状态目录"
+    fi
+    [ "$(readlink "$ROOTFS/usr/lib/sftp-server" 2>/dev/null)" = "/opt/dsh/ssh/bin/sftp-server" ]         && ok "sftp：/usr/lib/sftp-server → /opt/dsh/ssh/bin/sftp-server" || no "sftp 符号链接不对"
+    _dv=$(in_root 'LD_LIBRARY_PATH=/opt/dsh/ssh/lib /opt/dsh/ssh/bin/dropbear -V 2>&1 | head -n1' 2>/dev/null)
+    case "$_dv" in *[Dd]ropbear*) ok "容器里 dropbear 能加载：$_dv" ;; *) no "容器里 dropbear 加载不了" "$_dv" ;; esac
+    [ "$(stat -c %a "$T/log/sshd.log" 2>/dev/null)" = "600" ] && ok "sshd.log 0600"         || no "sshd.log 权限不对" "$(stat -c %a "$T/log/sshd.log" 2>/dev/null || echo 无)"
+fi
+
 echo
 echo "== 7) stop：进程、挂载、dsh.json 全清 =="
 _out=$(DSH_ROOT=$T DSH_RUNTIME=real sh "$SVC" stop 2>&1); _rc=$?
@@ -229,11 +307,23 @@ kill -0 "${PID:-0}" 2>/dev/null && no "进程没死" || ok "进程已退出"
 _n=$(mount 2>/dev/null | grep -c " $ROOTFS/")
 if [ "$_n" -eq 0 ]; then ok "容器挂载已清空"; else no "仍有 $_n 个挂载"; fi
 [ -f "$J" ] && no "dsh.json 没删" || ok "dsh.json 已删"
+if [ -n "$SSH_DIR" ]; then
+    if [ -n "$SPID" ] && kill -0 "$SPID" 2>/dev/null; then no "sshd 没死"; else ok "sshd 已退出"; fi
+    if [ -e "$T/run/sshd.pid" ]; then no "sshd.pid 没删"; else ok "sshd.pid 已删"; fi
+    if [ -e "$ROOTFS/usr/lib/sftp-server" ]; then no "sftp 符号链接没撤"; else ok "sftp 符号链接已撤"; fi
+    # 端口 22 上不该再有监听者（孤儿 sshd 会一直占着）
+    if awk '$2 ~ /:0016$/ && $4 == "0A" { n++ } END { exit !(n + 0) }' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+        no "stop 之后 22 端口上还有人在听（孤儿 sshd？）"
+    else
+        ok "stop 之后 22 端口没人听"
+    fi
+fi
 
 echo
 echo "== 8) 真实层没被改写（本脚本只读） =="
 [ "$(fingerprint "$NODE_DIR/.layer")" = "$NODE_FP" ] && ok "node 层 .layer 未变" || no "node 层 .layer 被改写了"
 [ "$(fingerprint "$DSH_DIR/.layer")" = "$DSH_FP" ] && ok "dsh 层 .layer 未变" || no "dsh 层 .layer 被改写了"
+[ -z "$SSH_DIR" ] || { [ "$(fingerprint "$SSH_DIR/.layer")" = "$SSH_FP" ] && ok "ssh 层 .layer 未变" || no "ssh 层 .layer 被改写了"; }
 
 echo
 printf '结果: %d 通过 / %d 失败\n' "$PASS" "$FAIL"
