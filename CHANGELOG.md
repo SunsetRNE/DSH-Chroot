@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.1.1.3（未发布）
+
+- **会话日志上传默认关闭（隐私）** —— `dsh-base` 给每个 profile 都挂了 `session-log-deepseek`（默认 `enabled: true`），会把会话日志事件随发往官方 DeepSeek 模型 API 的请求上传。现在壳起容器时多写一个 `--patch` overlay，把它钉成 `enabled: false`；写不进去就不起。要放开：建 `/data/local/dsh/state/session-log-deepseek` 再重启容器，之后由 DSH 自己的 Web 开关管。契约测试新增 11j（144 → 149），`verify-runtime.sh` 第 6 节一并用 `--dump-config` 复核。见 [ADR-032](docs/decisions.md) 与 [guide §8](docs/guide.md)。
+
 ## v1.1.0.3（未发布）
 
 - **工作区独立挂载，DSH 以它为运行目录启动** —— 宿主多出第三个目录 `/data/local/dsh/workspace`（0700），bind rw 到容器 `/home/workspace`；dsh 的 cwd 从容器的 `/` 改成 `/home/workspace`。默认工作区保持 DSH 原生形态（`<Documents>/deepseek-harness/default-workspace`），由壳写的 `--patch` overlay 把 `<Documents>` 指到 `/home/workspace/Documents` —— 精简 rootfs 里没有 `xdg-user-dir`，不配的话首次使用直接失败。工作环境与本体（`base/`，只读）、DSH 数据（`data/.dsh`）各管各的，崩了删掉重建即可。契约测试新增 11i；`tools/verify-runtime.sh` 加第 6 节（权限、bind、cwd、overlay、`--dump-config` 复核）。见 [ADR-031](docs/decisions.md)。

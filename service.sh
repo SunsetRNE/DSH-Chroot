@@ -363,6 +363,8 @@ DSH_WS_HOST="$DSH_ROOT/workspace"
 RT_WS_IN=/home/workspace
 # 容器里给 dsh 的 --patch overlay：把默认工作区指到工作区挂载点下（见 rt_workspace_patch）。
 RT_WS_PATCH=/etc/dsh-chroot/workspace.patch.yml
+# 容器里给 dsh 的第二个 --patch overlay：会话日志上传默认钉成关（隐私，ADR-032；见 rt_session_log_patch）。
+RT_SL_PATCH=/etc/dsh-chroot/session-log.patch.yml
 
 rt_container_rootfs() {
     if [ -n "${DSH_CONTAINER_ROOTFS:-}" ]; then printf '%s\n' "$DSH_CONTAINER_ROOTFS"; return 0; fi
@@ -634,6 +636,41 @@ rt_workspace_patch() { # $1=rootfs
     return 0
 }
 
+# 会话日志上传默认关闭（ADR-032）。dsh-base 给每个 profile 都挂了 session-log-deepseek（默认 enabled: true），
+# 会把会话日志事件（dsh_session_log 字段）随发往官方 DeepSeek 模型 API 的请求上传。模块用 --patch overlay 把这一行
+# 钉成 enabled: false。overlay 优先于 profile patch：Web 开关（设置 → 通用）想改成 true 会被 DSH 拒绝
+# （插件 README：「home patch 和命令行 overlay 保持更高优先级，会拒绝与其冲突的表单写入」）。
+# 要放开：建 $STATE_DIR/session-log-deepseek 再重启容器 —— 有了它，壳不写这个 overlay、也不传它的 --patch，
+# DSH 回到自己的默认值与 Web 开关。关着的时候事件照样记在本地会话里，放开后会把关期间记的也补传上去。
+rt_session_log_patch() { # $1=rootfs
+    _sp=$1
+    _sp_file=$_sp$RT_SL_PATCH
+    if [ -f "$STATE_DIR/session-log-deepseek" ]; then
+        rm -f "$_sp_file" 2>/dev/null || true
+        return 0
+    fi
+    _sp_dir=$_sp${RT_SL_PATCH%/*}
+    _sp_body="# DSH-Chroot 写入（ADR-032）：会话日志不上传（隐私）。壳每次启动重写；放开见 service.sh 里的说明。
+- id: session-log-deepseek
+  config:
+    enabled: false"
+    mkdir -p "$_sp_dir" 2>/dev/null || return 1
+    chmod 755 "$_sp_dir" 2>/dev/null || true
+    if [ -f "$_sp_file" ] && [ "$(cat "$_sp_file" 2>/dev/null)" = "$_sp_body" ]; then return 0; fi
+    _sp_tmp="$_sp_file.tmp.$$"
+    ( umask 022; printf '%s\n' "$_sp_body" >"$_sp_tmp" ) 2>/dev/null || { rm -f "$_sp_tmp" 2>/dev/null; return 1; }
+    mv "$_sp_tmp" "$_sp_file" 2>/dev/null || { rm -f "$_sp_tmp" 2>/dev/null; return 1; }
+    return 0
+}
+
+# 启动命令行上的 --patch（启动器自己的 flag，必须排在应用参数之前）。会话日志的 overlay 只在钉成关时才存在，
+# 不存在就不传 —— dsh 遇到不存在的 overlay 文件会直接报错。
+rt_patch_args() {
+    printf '%s' "--patch $RT_WS_PATCH"
+    if [ -f "$(rt_container_rootfs)$RT_SL_PATCH" ]; then printf ' %s' "--patch $RT_SL_PATCH"; fi
+    return 0
+}
+
 rt_real_start() {
     rt_runtime_opts
     _r=$(rt_container_rootfs)
@@ -648,6 +685,10 @@ rt_real_start() {
     rt_prepare_dirs "$_r"
     if ! rt_workspace_patch "$_r"; then
         log "runtime: 写不了 $_r$RT_WS_PATCH —— 默认工作区落不到 $RT_WS_IN，不起（少这个 overlay，容器里的 dsh 会直接报错）"
+        return 1
+    fi
+    if ! rt_session_log_patch "$_r"; then
+        log "runtime: 写不了 $_r$RT_SL_PATCH —— 会话日志上传钉不成关（隐私），不起"
         return 1
     fi
 
@@ -696,7 +737,7 @@ rt_real_start() {
         LD_LIBRARY_PATH="$RT_NODE/lib" \
         HOME=/root DSH_HOME="$RT_HOME_IN" TMPDIR=/tmp SHELL=/bin/bash LANG=C.UTF-8 TERM=xterm-256color \
         /bin/sh -c 'cd "$1" || { echo "runtime: 进不了工作区 $1" >&2; exit 1; }; shift; exec "$@"' sh "$RT_WS_IN" \
-        "$RT_DSH/bin/$RT_CMD" "$RT_PROFILE" --patch "$RT_WS_PATCH" --port "$RT_PORT" --no-open --host 127.0.0.1 \
+        "$RT_DSH/bin/$RT_CMD" "$RT_PROFILE" $(rt_patch_args) --port "$RT_PORT" --no-open --host 127.0.0.1 \
         </dev/null >"$RUN_DIR/.boot.fifo" 2>>"$_dshlog" &
     # reader 自己用 exec 切到 /dev/null（见 rt_reader）。调用点不能再带重定向：mksh 会把调用者的
     # stdout/stderr 另存一份给 reader 攥着，`$(dsh-ctl start)` 就永远等不到 EOF（2026-12-16 真机实测）。

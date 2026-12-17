@@ -1056,13 +1056,86 @@ else
     _no "工作区挂载没接上" "$(printf '%s' "$_up$_down$_start" | grep -n 'RT_WS_IN\|rt_workspace_patch' | tr '\n' ' ')"
 fi
 if printf '%s' "$_cmd" | grep -q "cd \"\$1\"" && printf '%s' "$_cmd" | grep -q 'sh "\$RT_WS_IN"' \
-   && printf '%s' "$_cmd" | grep -q -- '--patch "\$RT_WS_PATCH" --port' \
-   && [ "$(grep -c -- '--patch "\$RT_WS_PATCH"' "$SVC")" = "1" ]; then
-    _ok "dsh 以 /home/workspace 为 cwd 启动，--patch 排在应用参数之前（全文只有这一处）"
+   && printf '%s' "$_cmd" | grep -q -- '\$(rt_patch_args) --port' \
+   && [ "$(grep -c -- '\$(rt_patch_args)' "$SVC")" = "1" ]; then
+    _ok "dsh 以 /home/workspace 为 cwd 启动，--patch 由 rt_patch_args 给出、排在应用参数之前（全文只有这一处）"
 else
     _no "启动命令行不对" "$(printf '%s' "$_cmd" | tr '\n' '|')"
 fi
 rm -rf "$T8" 2>/dev/null || true
+
+echo
+echo "== 11j) 会话日志上传默认关闭（ADR-032）：overlay 钉 enabled: false；建了放行标记就不写、不传 =="
+# dsh-base 给每个 profile 都挂 session-log-deepseek（默认 enabled: true），会话日志事件随官方 DeepSeek 请求上传。
+# 模块用第二个 --patch overlay 钉成关；放行标记 $STATE_DIR/session-log-deepseek 在时，overlay 撤掉、命令行也不传它。
+T9=$(mktemp -d /tmp/dsh-slog.XXXXXX)
+sed -n '/^rt_session_log_patch()/,/^}/p;/^rt_patch_args()/,/^}/p' "$SVC" >"$T9/slog.sh"
+(
+    umask 000
+    STATE_DIR="$T9/state"; mkdir -p "$STATE_DIR"
+    RT_WS_PATCH=/etc/dsh-chroot/workspace.patch.yml
+    RT_SL_PATCH=/etc/dsh-chroot/session-log.patch.yml
+    RF9="$T9/rf"
+    rt_container_rootfs() { printf '%s' "$RF9"; }
+    . "$T9/slog.sh"
+    _want="# DSH-Chroot 写入（ADR-032）：会话日志不上传（隐私）。壳每次启动重写；放开见 service.sh 里的说明。
+- id: session-log-deepseek
+  config:
+    enabled: false"
+
+    # (a) 默认：写出来（内容逐字对、0644）
+    rt_session_log_patch "$RF9"; _rc=$?
+    if [ "$_rc" -eq 0 ] && [ "$(cat "$RF9$RT_SL_PATCH" 2>/dev/null)" = "$_want" ] \
+       && [ "$(_mode_of "$RF9$RT_SL_PATCH")" = "644" ]; then
+        _ok "默认：overlay 写出来了（session-log-deepseek → enabled: false，0644）"
+    else
+        _no "默认没写对" "rc=$_rc mode=$(_mode_of "$RF9$RT_SL_PATCH") 内容: $(cat "$RF9$RT_SL_PATCH" 2>/dev/null | tr '\n' '|')"
+    fi
+
+    # (b) 放行标记：overlay 撤掉，启动命令行只剩工作区那一个 --patch
+    : >"$STATE_DIR/session-log-deepseek"
+    rt_session_log_patch "$RF9"; _rc=$?
+    if [ "$_rc" -eq 0 ] && [ ! -e "$RF9$RT_SL_PATCH" ] && [ "$(rt_patch_args)" = "--patch $RT_WS_PATCH" ]; then
+        _ok "建了放行标记：overlay 撤掉，命令行只剩工作区那一个 --patch"
+    else
+        _no "放行标记没生效" "rc=$_rc args=$(rt_patch_args)"
+    fi
+
+    # (c) 撤掉标记：overlay 回来，命令行两个 --patch
+    rm -f "$STATE_DIR/session-log-deepseek"
+    rt_session_log_patch "$RF9"
+    if [ "$(cat "$RF9$RT_SL_PATCH" 2>/dev/null)" = "$_want" ] \
+       && [ "$(rt_patch_args)" = "--patch $RT_WS_PATCH --patch $RT_SL_PATCH" ]; then
+        _ok "撤掉放行标记：overlay 回来，命令行两个 --patch"
+    else
+        _no "撤掉标记后没恢复" "args=$(rt_patch_args)"
+    fi
+
+    # (d) rootfs 不是目录：拒绝
+    printf 'x\n' >"$T9/notadir"
+    rt_session_log_patch "$T9/notadir"; _rc=$?
+    if [ "$_rc" -ne 0 ] && [ ! -e "$T9/notadir$RT_SL_PATCH" ]; then
+        _ok "rootfs 不是目录时返回失败"
+    else
+        _no "rootfs 不是目录却没拒绝" "rc=$_rc"
+    fi
+) >"$T9/out" 2>&1
+while IFS= read -r _l; do
+    case $_l in
+        "  ok   "*) PASS=$((PASS + 1)) ;;
+        "  FAIL "*) FAIL=$((FAIL + 1)) ;;
+    esac
+    printf '%s\n' "$_l"
+done <"$T9/out"
+# 接线（静态检查）：起容器前写；钉不成关就不起
+_start=$(sed -n '/^rt_real_start()/,/^}/p' "$SVC")
+if printf '%s' "$_start" | grep -q 'rt_session_log_patch "\$_r"' \
+   && printf '%s' "$_start" | grep -q '会话日志上传钉不成关'; then
+    _ok "rt_real_start 写会话日志 overlay，失败就不起"
+else
+    _no "会话日志 overlay 没接上" "$(printf '%s' "$_start" | grep -n 'rt_session_log_patch\|钉不成关' | tr '\n' ' ')"
+fi
+rm -rf "$T9" 2>/dev/null || true
 
 echo
 echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="

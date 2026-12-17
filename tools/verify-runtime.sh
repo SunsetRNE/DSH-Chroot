@@ -8,8 +8,8 @@
 #   建两层 bind → 起容器（dsh web --port 0）→ 从 stdout 启动行拿端口 → 带 token 访问 → stop → 查清理
 #
 # 注意：挂载点在 rootfs 里是和真正的容器共用的（<rootfs>/opt/dsh/node、/root/.dsh、/home/workspace …），
-# 跑之前先 `dsh-ctl stop` 把真正的容器停掉，跑完再起回来。脚本会在 rootfs 里留下 /etc/dsh-chroot/workspace.patch.yml
-# 和 /home/workspace 挂载点（生产环境由模块保留），收尾时把**自己建的**撤掉。
+# 跑之前先 `dsh-ctl stop` 把真正的容器停掉，跑完再起回来。脚本会在 rootfs 里留下 /etc/dsh-chroot/（两个
+# --patch overlay）和 /home/workspace 挂载点（生产环境由模块保留），收尾时把**自己建的**撤掉。
 #
 # 用法:
 #   sh tools/verify-runtime.sh <容器rootfs> <node层目录> <dsh层目录>
@@ -72,7 +72,7 @@ mkdir -p "$T/base/node" "$T/base/dsh-$VER" "$T/data" "$T/inbox" "$T/run" "$T/log
 }
 # rootfs 里这两样若本来就有（模块已经起过容器），收尾时不撤
 HAD_WS_DIR=0; [ -d "$ROOTFS/home/workspace" ] && HAD_WS_DIR=1
-HAD_WS_PATCH=0; [ -e "$ROOTFS/etc/dsh-chroot/workspace.patch.yml" ] && HAD_WS_PATCH=1
+HAD_WS_PATCH=0; [ -e "$ROOTFS/etc/dsh-chroot" ] && HAD_WS_PATCH=1
 set --
 mount --bind "$NODE_DIR" "$T/base/node" 2>/dev/null || { echo "bind node 层失败" >&2; exit 2; }
 mount --bind "$DSH_DIR" "$T/base/dsh-$VER" 2>/dev/null || { echo "bind dsh 层失败" >&2; exit 2; }
@@ -82,7 +82,7 @@ cleanup() {
     umount -l "$T/base/dsh-$VER" 2>/dev/null
     umount -l "$T/base/node" 2>/dev/null
     [ "$HAD_WS_PATCH" = 1 ] || {
-        rm -f "$ROOTFS/etc/dsh-chroot/workspace.patch.yml" 2>/dev/null
+        rm -f "$ROOTFS/etc/dsh-chroot/workspace.patch.yml" "$ROOTFS/etc/dsh-chroot/session-log.patch.yml" 2>/dev/null
         rmdir "$ROOTFS/etc/dsh-chroot" 2>/dev/null
     }
     [ "$HAD_WS_DIR" = 1 ] || rmdir "$ROOTFS/home/workspace" 2>/dev/null
@@ -185,20 +185,38 @@ if grep -q 'documentsDirectory: /home/workspace/Documents' "$ROOTFS/etc/dsh-chro
 else
     no "overlay 内容不对" "$(cat "$ROOTFS/etc/dsh-chroot/workspace.patch.yml" 2>/dev/null | tr '\n' '|')"
 fi
-# dsh 自己认不认这个 overlay：--dump-config 的合成结果里 workspace-controller 带上了 documentsDirectory，
-# 且没有落在我们这一层（dsh: [/etc/dsh-chroot/workspace.patch.yml] …）的告警 —— 那一行没匹配上 bundle 就会这样告警。
+if grep -q 'enabled: false' "$ROOTFS/etc/dsh-chroot/session-log.patch.yml" 2>/dev/null \
+   && grep -q 'id: session-log-deepseek' "$ROOTFS/etc/dsh-chroot/session-log.patch.yml" 2>/dev/null; then
+    ok "会话日志 overlay 写着 session-log-deepseek → enabled: false（ADR-032）"
+else
+    no "会话日志 overlay 内容不对" "$(cat "$ROOTFS/etc/dsh-chroot/session-log.patch.yml" 2>/dev/null | tr '\n' '|')"
+fi
+# dsh 自己认不认这两个 overlay：--dump-config 的合成结果里 workspace-controller 带上了 documentsDirectory、
+# session-log-deepseek 带上了 enabled: false，且没有落在我们这两层（dsh: [/etc/dsh-chroot/….patch.yml] …）的告警
+# —— patch 那一行没匹配上 bundle 就会这样告警。
 _dump=$(chroot "$ROOTFS" /usr/bin/env -i \
     PATH=/opt/dsh/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     LD_LIBRARY_PATH=/opt/dsh/node/lib HOME=/root DSH_HOME=/root/.dsh \
-    /bin/sh -c 'cd /home/workspace && exec /opt/dsh/current/bin/dsh --profile web --patch /etc/dsh-chroot/workspace.patch.yml --dump-config' 2>&1)
+    /bin/sh -c 'cd /home/workspace && exec /opt/dsh/current/bin/dsh --profile web --patch /etc/dsh-chroot/workspace.patch.yml --patch /etc/dsh-chroot/session-log.patch.yml --dump-config' 2>&1)
 case "$_dump" in
     *'documentsDirectory: /home/workspace/Documents'*) _has=1 ;;
     *) _has=0 ;;
 esac
-if [ "$_has" = 1 ] && ! printf '%s\n' "$_dump" | grep -q '\[/etc/dsh-chroot/workspace.patch.yml\]'; then
-    ok "dsh --dump-config：workspace-controller 带上了 documentsDirectory，这一层没有告警"
+# session-log-deepseek 这一行自己的块里要有 enabled: false（到下一个条目为止，别的行的不算）
+_sl=$(printf '%s\n' "$_dump" | awk '
+    /id: session-log-deepseek/ { p = 1; next }
+    p && /^[[:space:]]*- id:/ { p = 0 }
+    p { print }')
+case "$_sl" in
+    *'enabled: false'*) _sl_off=1 ;;
+    *) _sl_off=0 ;;
+esac
+if [ "$_has" = 1 ] && [ "$_sl_off" = 1 ] \
+   && ! printf '%s\n' "$_dump" | grep -q '\[/etc/dsh-chroot/workspace.patch.yml\]' \
+   && ! printf '%s\n' "$_dump" | grep -q '\[/etc/dsh-chroot/session-log.patch.yml\]'; then
+    ok "dsh --dump-config：两个 overlay 都生效（documentsDirectory、enabled: false），这两层都没有告警"
 else
-    no "dsh 没认这个 overlay" "$(printf '%s\n' "$_dump" | grep -n 'workspace-controller\|dsh-chroot\|documentsDirectory' | head -8 | tr '\n' '|')"
+    no "dsh 没认这两个 overlay" "has=$_has sl_off=$_sl_off；相关行: $(printf '%s\n' "$_dump" | grep -n 'workspace-controller\|session-log-deepseek\|dsh-chroot\|documentsDirectory' | head -10 | tr '\n' '|')"
 fi
 
 echo

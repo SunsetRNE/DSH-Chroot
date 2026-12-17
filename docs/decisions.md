@@ -1702,3 +1702,28 @@ DSH 以运行命令时所在的目录作为默认 workspace 根。启动命令�
 ### 相关
 
 ADR-029（挂载表、退出码 60）· ADR-009（只读版本层）· ADR-021/022（token 不进日志）。
+
+## ADR-032 会话日志上传默认关闭（隐私）  ← **本次决定**
+
+- **背景**：`dsh-base` 给每个 profile 都挂了 `@deepseek-ai/dsh-session-log-deepseek`（默认 `enabled: true`）：它把会话日志事件（`dsh_session_log` 请求字段，含宿主与 shell 事实）随发往官方 DeepSeek 模型 API 的请求增量上传。2026-12-17 用户定：默认关掉，写进开发文档，理由是隐私。
+
+### 决定
+
+- 壳每次 `start` 写第二个 overlay `<rootfs>/etc/dsh-chroot/session-log.patch.yml`（一行：`- id: session-log-deepseek` + `config.enabled: false`），启动命令行多一个 `--patch`。
+- 这是**钉成关**，不是「改 profile 的默认值」：overlay 优先于 profile patch，Web 的开关（设置 → 通用 → 在使用官方模型 API 时上传 Session Log）想改成 `true` 会被 DSH 拒绝（插件 README：「home patch 和命令行 overlay 保持更高优先级，会拒绝与其冲突的表单写入」）。
+- 要放开：建 `/data/local/dsh/state/session-log-deepseek` 再重启容器。壳那时不写这个 overlay、也不传它的 `--patch`，DSH 回到自己的默认值与 Web 开关。关着的时候事件照样记在本地会话里，放开后会把关期间记的也补传上去（插件 README）。
+- 写不进去就不起（exit 60）—— 隐私默认值不允许悄悄退回上游的「开」。
+
+### 代价（明码标价）
+
+1. 多一个 overlay 文件与一个放行标记要记；开发文档（[guide §8](./guide.md)）写一句。
+2. 钉的是 bundle 里 `session-log-deepseek` 这一行的 id；上游改名 → dsh 告警、照常启动，但会话日志会回到「开」。契约测试 11j 锁住 id 与内容，真机用 `--dump-config` 复核。
+
+### 重审触发
+
+- 上游改了配置方式或行 id → 决定重写；
+- 用户要在 Web 里直接开关 → 换成「写 profile patch」的做法，或把放行标记当常态。
+
+### 相关
+
+ADR-031（overlay 机制、第二个 `--patch`）· [guide §8](./guide.md) 隐私默认值。

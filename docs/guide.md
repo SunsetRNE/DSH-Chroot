@@ -12,7 +12,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 设计决策 **ADR-001 ~ ADR-030** | ✅ 全部拍板（[docs/decisions.md](./decisions.md)） |
+| 设计决策 **ADR-001 ~ ADR-032** | ✅ 全部拍板（[docs/decisions.md](./decisions.md)） |
 | **模块身份**（id / name / 仓库 / 版本真源） | ✅ 定稿（2026-10-17）：id `Zodiac-Quill-Saga` · name `DSH Chroot` · 仓库 `DSH-Chroot`；版本真源拆三份（2026-10-18 → ADR-025）：`tools/version.env` / `baseline/dsh.env` / `baseline/bake-ledger.json`（命名分工见 [versioning §8](./versioning.md)） |
 | 设备侧证据（root 形态 / 系统版本 / 固件包） | ✅ 齐了（见 §4、[docs/recovery.md](./recovery.md) §9） |
 | **设备 shell 通道** | ✅ **已连接**（2026-10-16，经 root：`uid=0` + SELinux `u:r:ksu:s0`）；只读核查已跑完 → §5 |
@@ -128,7 +128,7 @@ L6 分发     ⑰ 卸载钩子 = uninstall.sh（七处残留面） ✅ ADR-017�
 ```
 
 > ⚠️ 常见误解：以为上面的选项会两两组合出"很多套方案"。**不会** —— 每条轴独立选。
-> **截至 ADR-030，设计层全部拍板，没有待定项**（ADR-001 ~ ADR-030）。
+> **截至 ADR-030，设计层全部拍板，没有待定项**（ADR-001 ~ ADR-032）。
 
 ### 3.1 文件通道这条轴的真实结构（为什么说它不是"二选一"）
 
@@ -276,3 +276,10 @@ DSH-Chroot/                         # 仓库名；模块 id 是 Zodiac-Quill-Sag
   - **【已验证】** = 我在本容器里跑过命令 / 读过源码 / 查过 npm registry，有据可查
   - **【推断】** = 由已验证事实推导，逻辑通但没直接测
   - **【待验证】** = 必须真机跑一次才能定论
+
+---
+
+## 8. 隐私默认值（2026-12-17）
+
+- **`session-log-deepseek` 默认关闭**（[ADR-032](./decisions.md)）：`dsh-base` 给每个 profile 都挂这个插件，默认 `enabled: true`，会把会话日志事件（`dsh_session_log` 请求字段）随发往官方 DeepSeek 模型 API 的请求上传。壳起容器时用 `--patch` overlay 把它钉成 `enabled: false`；写不进去就不起。
+- 要放开：建 `/data/local/dsh/state/session-log-deepseek` 再重启容器，之后由 DSH 自己的 Web 开关（设置 → 通用 → 在使用官方模型 API 时上传 Session Log）管。关着的时候事件照样记在本地会话里，放开后会把关期间记的也补传上去。
