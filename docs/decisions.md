@@ -1675,6 +1675,10 @@ ADR-025（`50` = 版本闸门）· [pitfalls A18](./pitfalls.md)（`/data` 的 `
 DSH 以运行命令时所在的目录作为默认 workspace 根。启动命令行在容器里的 `/bin/sh` 先 `cd /home/workspace` 再 `exec` dsh
 （pid 不变，`run/dsh.pid` 的身份校验不受影响）；不用 `env -C`，那取决于 rootfs 里 coreutils 的版本。
 
+> **2026-12-17 补记（umask）**：容器里的 dsh 用 `umask 022` 起。壳跑在 umask 0 下（开机钩子、root shell），dsh 继承它 ——
+> 真机实测默认工作区那三层目录都建成了 777。宿主侧 `workspace` 是 0700 root:root，外人进不来，但按普通用户 shell 的默认
+> 钉成 022（目录 755、文件 644）：容器里的 sh 先 `umask 022` 再 `cd`、再 `exec`。
+
 ### 决定 C：默认工作区用 DSH 原生形态，靠 `--patch` overlay 指路
 
 - 默认工作区仍是 DSH 原生的 `<Documents>/deepseek-harness/default-workspace`，只是把 `<Documents>` 钉到 `/home/workspace/Documents`：

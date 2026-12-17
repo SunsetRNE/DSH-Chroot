@@ -1138,6 +1138,31 @@ fi
 rm -rf "$T9" 2>/dev/null || true
 
 echo
+echo "== 11k) 容器里的 dsh 用 umask 022 起（工作区里不再建出 777 的目录）=="
+# 真机 2026-12-17：DSH 在工作区里建的目录是 777 —— 容器里的 dsh 继承了开机钩子的 umask 0。
+# 把启动命令行里那段「容器里的 sh」的原文抽出来单跑：它得先 umask 022，再 cd，再 exec。
+T10=$(mktemp -d /tmp/dsh-umask.XXXXXX)
+_inner=$(sed -n "s#.*/bin/sh -c '\([^']*\)' sh \"\\\$RT_WS_IN\".*#\1#p" "$SVC")
+if [ -n "$_inner" ] && [ "$(printf '%s' "$_inner" | wc -l)" -eq 0 ]; then
+    mkdir -p "$T10/ws"
+    ( umask 000; sh -c "$_inner" sh "$T10/ws" sh -c 'mkdir d; : > f' ) >/dev/null 2>&1
+    if [ "$(_mode_of "$T10/ws/d")" = "755" ] && [ "$(_mode_of "$T10/ws/f")" = "644" ]; then
+        _ok "umask 0 下经这段 sh 建出来的目录 755、文件 644"
+    else
+        _no "umask 没钉住" "d=$(_mode_of "$T10/ws/d") f=$(_mode_of "$T10/ws/f") inner=$_inner"
+    fi
+    ( umask 000; sh -c "$_inner" sh "$T10/nonexistent" sh -c 'exit 0' ) >/dev/null 2>&1
+    if [ "$?" -ne 0 ]; then
+        _ok "工作区进不去时仍然失败（不 exec）"
+    else
+        _no "工作区进不去却没失败"
+    fi
+else
+    _no "抽不出容器里那段 sh" "inner=$_inner"
+fi
+rm -rf "$T10" 2>/dev/null || true
+
+echo
 echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="
 # 按 customize.sh 的结果把壳落到 DSH_ROOT，再原样跑模块的开机钩子
 T2=$(mktemp -d /tmp/dsh-boot.XXXXXX)

@@ -180,6 +180,8 @@ else
 fi
 _cwd=$(in_root "readlink /proc/${PID:-0}/cwd" 2>/dev/null)
 if [ "$_cwd" = "/home/workspace" ]; then ok "dsh 的 cwd 是 /home/workspace"; else no "dsh 的 cwd 不对" "cwd=${_cwd:-读不到}"; fi
+_um=$(in_root "grep '^Umask:' /proc/${PID:-0}/status" 2>/dev/null | awk '{print $2}')
+if [ "$_um" = "0022" ]; then ok "dsh 进程的 umask 是 0022"; else no "dsh 进程的 umask 不对" "Umask=${_um:-读不到}"; fi
 if grep -q 'documentsDirectory: /home/workspace/Documents' "$ROOTFS/etc/dsh-chroot/workspace.patch.yml" 2>/dev/null; then
     ok "overlay 写着 documentsDirectory: /home/workspace/Documents"
 else

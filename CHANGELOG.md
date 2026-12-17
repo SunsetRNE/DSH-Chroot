@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.1.2.3（未发布）
+
+- **容器里的 dsh 用 umask 022 起** —— 壳跑在 umask 0 下（开机钩子、root shell），容器里的 dsh 继承它：真机实测 DSH 在工作区里建的目录全是 777。宿主侧 `workspace` 是 0700 root:root，外人进不来，但文件模式太乱；现在启动命令行里容器内的 sh 先 `umask 022` 再 `cd`、再 `exec` dsh（目录 755、文件 644）。契约测试新增 11k（149 → 152），`verify-runtime.sh` 第 6 节核对进程 umask。见 [ADR-031](docs/decisions.md) 决定 B 的补记。
+
 ## v1.1.1.3（未发布）
 
 - **会话日志上传默认关闭（隐私）** —— `dsh-base` 给每个 profile 都挂了 `session-log-deepseek`（默认 `enabled: true`），会把会话日志事件随发往官方 DeepSeek 模型 API 的请求上传。现在壳起容器时多写一个 `--patch` overlay，把它钉成 `enabled: false`；写不进去就不起。要放开：建 `/data/local/dsh/state/session-log-deepseek` 再重启容器，之后由 DSH 自己的 Web 开关管。契约测试新增 11j（144 → 149），`verify-runtime.sh` 第 6 节一并用 `--dump-config` 复核。见 [ADR-032](docs/decisions.md) 与 [guide §8](docs/guide.md)。

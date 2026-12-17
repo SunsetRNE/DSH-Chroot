@@ -731,12 +731,14 @@ rt_real_start() {
     # 启动时刻在 exec 之前取，exec 之后 pid 与 starttime 都不变
     # ADR-031：dsh 以工作区为运行目录启动（容器里的 sh 先 cd 再 exec，pid 不变）；--patch 是启动器自己的
     # flag，必须排在应用参数（--port 等）之前 —— 启动器把第一个不认识的 token 当作应用参数的开始。
+    # umask 022：壳跑在 umask 0 下（开机钩子、root shell），dsh 继承它 —— 真机 2026-12-17 实测默认工作区
+    # 那三层目录都建成了 777。宿主侧 workspace 是 0700，外人进不来，但按普通用户 shell 的默认钉成 022。
     setsid sh -c 'printf "%s\n" "$$" >"$1"; awk "{print \$22}" "/proc/$$/stat" >"$2"; shift 2; exec "$@"' sh "$PID_FILE" "$PID_STAMP" \
         chroot "$_r" /usr/bin/env -i \
         PATH="$RT_NODE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
         LD_LIBRARY_PATH="$RT_NODE/lib" \
         HOME=/root DSH_HOME="$RT_HOME_IN" TMPDIR=/tmp SHELL=/bin/bash LANG=C.UTF-8 TERM=xterm-256color \
-        /bin/sh -c 'cd "$1" || { echo "runtime: 进不了工作区 $1" >&2; exit 1; }; shift; exec "$@"' sh "$RT_WS_IN" \
+        /bin/sh -c 'umask 022; cd "$1" || { echo "runtime: 进不了工作区 $1" >&2; exit 1; }; shift; exec "$@"' sh "$RT_WS_IN" \
         "$RT_DSH/bin/$RT_CMD" "$RT_PROFILE" $(rt_patch_args) --port "$RT_PORT" --no-open --host 127.0.0.1 \
         </dev/null >"$RUN_DIR/.boot.fifo" 2>>"$_dshlog" &
     # reader 自己用 exec 切到 /dev/null（见 rt_reader）。调用点不能再带重定向：mksh 会把调用者的
