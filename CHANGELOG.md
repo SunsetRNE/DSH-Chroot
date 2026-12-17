@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.3.0.3（未发布）
+
+- **桥接：容器里的 Node 进程，经 SSH 的 stdio 把 DSH 的 web 客户端包对外** —— 新的可选层 `bridge`（桥接代码 + 真 `@deepseek-ai/dsh-client-store` / `zustand` / `immer`，版本 + sha512 钉在 `tools/bake.sh`；DSH 层不动）。应用 `ssh root@127.0.0.1 dsh-bridge` 后按行 JSON-RPC：会话列表 / 新建 / 打开 / 发消息 / 取消 / 改名 / 更早历史 / 关闭，通知有事件流、状态、列表、连接状态。桥接不是常驻进程；壳在 DSH 就绪后把 `{port, token}` 写进容器 `/run/dsh-chroot/dsh.json`（0600），停容器时撤掉。载体按源码定为 web 客户端包（sdk 协议没有会话列表与取消）。可选层机制从「只有 ssh」扩成「ssh + bridge」。契约测试新增 6.3 与 11m 的 bridge 部分，`tools/verify-runtime.sh` 多一个可选的第 5 个参数。真机验到 `turn/end`；模型那一步因设备没配 DeepSeek API Key 报 `MISSING_CREDENTIAL`，助手回复的文本没验到。`tools/bake.sh` 的 bridge 段没在烘焙机跑过。见 [ADR-034](docs/decisions.md)、[docs/bridge.md](docs/bridge.md)、[guide §10](docs/guide.md)。
+
 ## v1.2.0.3（未发布）
 
 - **ssh 层（可选）：root + 仅密钥、只听 127.0.0.1 的 dropbear** —— 第三层 payload `ssh`（dropbear / dropbearkey / OpenSSH 的 sftp-server / 两个 libtom*，上游包按 URL + sha256 钉在 `tools/bake.sh`）。inbox 里没有 `ssh-*.tar.gz` 时 bootstrap 照常成功、sshd 不起；装了才在 `start` 时先起 sshd（密码认证与端口转发都关，端口取 manifest `runtime.ssh_port`，默认 22），起不来只记日志、不算 DSH 起不来。主机密钥首次启动在容器里生成（ed25519 + rsa 3072），状态放在模块域 `/data/local/dsh/ssh`（0700）。授权只有 `dsh-ctl ssh authorize <公钥文件>` 一条路：文件里有一行不干净就整份拒绝，按「类型 + base64」去重。inbox 里只有 ssh 层（node / dsh 的 tarball 已删）时，已就绪的设备只装 ssh 层、本体不动。契约测试新增 6.2 / 11l / 11m，`tools/verify-runtime.sh` 多一个可选的第 4 个参数（ssh 层目录）。见 [ADR-033](docs/decisions.md)、[payload §1/§3/§8](docs/payload.md)、[guide §9](docs/guide.md)。

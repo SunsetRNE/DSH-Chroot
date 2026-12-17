@@ -1,0 +1,10 @@
+#!/bin/sh
+# dsh-bridge —— 容器里的桥接入口（应用经 SSH 的 stdio 调用：ssh root@127.0.0.1 dsh-bridge）。
+# stdin/stdout 是协议通道，日志走 stderr。可用环境变量改路径（测试用）：
+#   DSH_BRIDGE_NODE（默认 /opt/dsh/node/bin/node）· DSH_BRIDGE_HOME（默认 /opt/dsh/bridge）
+NODE=${DSH_BRIDGE_NODE:-/opt/dsh/node/bin/node}
+HOME_DIR=${DSH_BRIDGE_HOME:-/opt/dsh/bridge}
+# SSH 会话的环境里没有它：Node 26 要 node 层自带的 libatomic.so.1（与壳进容器时给的环境一致）。
+LD_LIBRARY_PATH=/opt/dsh/node/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export LD_LIBRARY_PATH
+exec "$NODE" "$HOME_DIR/lib/index.mjs" "$@"

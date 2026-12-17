@@ -8,14 +8,16 @@
 #   dsh  层：npm install -g @deepseek-ai/dsh@<baked>，做两次独立安装，树哈希必须相同
 #   ssh  层：发行版的包（dropbear-bin / openssh-sftp-server / libtomcrypt1 / libtommath1，
 #            URL + sha256 钉死）→ 最小集：三个二进制 + rootfs 里没有的两个库（ADR-033）
+#   bridge 层：仓库 bridge/ 的桥接代码 + 三个 npm 包（dsh-client-store / zustand / immer，
+#            版本 + sha512 钉死）—— DSH 层里没有它们（ADR-034）
 #
 # 产出（$BAKE_OUT，默认 build/bake/out）：
 #   payload/node-<ver>.tar.gz + node.json · payload/dsh-<baked>.tar.gz + dsh.json
-#   payload/ssh-<ver>.tar.gz + ssh.json
+#   payload/ssh-<ver>.tar.gz + ssh.json · payload/bridge-<ver>.tar.gz + bridge.json
 #   tree-baseline/{npm-shrinkwrap.json,tree.sha256,SOURCE.json}   ← 回写 vendor/dsh 用
 #   smoke/*.log · bake-report.txt
 #
-# 退出码：0 = 三层烘好且冒烟全过；1 = 有冒烟项没过（产物照样产出，便于诊断）；2 = 前置 / 输入不对
+# 退出码：0 = 四层烘好且冒烟全过；1 = 有冒烟项没过（产物照样产出，便于诊断）；2 = 前置 / 输入不对
 #
 # 冒烟跑的是**宿主路径**（不是 chroot）：它只能说明「层在 arm64 glibc 上能跑」，
 # 真机容器里的结论以 tools/verify-runtime.sh 与四件复验为准（docs/baseline.md §6）。
@@ -43,6 +45,14 @@ openssh-sftp-server|1:9.6p1-3ubuntu13.20|pool/main/o/openssh/openssh-sftp-server
 openssh-client|1:9.6p1-3ubuntu13.20|pool/main/o/openssh/openssh-client_9.6p1-3ubuntu13.20_arm64.deb|dd4d13da0e74697b4827073e1f2769ea7ca6031add96220111f2d1d955b06a0d
 libtomcrypt1|1.18.2+dfsg-7build1|pool/universe/libt/libtomcrypt/libtomcrypt1_1.18.2+dfsg-7build1_arm64.deb|2990082a7c46e0304d84e062185aacd69e9958a87689203505cce9b66afd94b5
 libtommath1|1.2.1-2build1|pool/main/libt/libtommath/libtommath1_1.2.1-2build1_arm64.deb|614cbc9042e5306c0b2868c0a34f1e497e67f45afe19579d64d42ad2e65e2757"
+# bridge 层（ADR-034）：DSH 层里没有的真 dsh-client-store 与它运行时 import 的 zustand / immer。
+# 名字|版本|sha512（base64，即 npm registry 的 dist.integrity）。实测 zustand/vanilla + zustand/middleware
+# + immer 只带 zustand 与 immer 就能跑，不需要 use-sync-external-store。
+BRIDGE_VER=1.0.0
+BRIDGE_NPM_BASE=https://registry.npmjs.org
+BRIDGE_NPMS="@deepseek-ai/dsh-client-store|0.3.0-rc.2|MIS3HAvXRXwQJHGNJFkr/SAHYrltdo6mW97AJkpCFZqlspuV/hKXPcLriCYSfuTNwZNzQaAfCPj8oSUM7NrojA==
+zustand|4.5.7|CHOUy7mu3lbD6o6LJLfllpjkzhHXSBlX8B9+qPddUsIfeF5S/UZ5q0kmCsnRqT1UHFQZchNFDDzMbQsuesHWlw==
+immer|10.2.0|d/+XTN3zfODyjr89gM3mPq1WNX2B8pYsu7eORitdwyA2sBubnTl3laYlBk4sXY5FUa5qTZGBDPJICVbvqzjlbw=="
 
 SOFT_FAIL=0
 
@@ -60,7 +70,7 @@ soft_fail() {
 step "0/7 前置检查"
 # ============================================================================
 [ "$(uname -m)" = aarch64 ] || fail "烘焙机必须是 arm64（当前 $(uname -m)）"
-for _cmd in python3 curl tar xz sha256sum cmp diff dpkg-deb install; do
+for _cmd in python3 curl tar xz sha256sum cmp diff dpkg-deb install openssl; do
     command -v "$_cmd" >/dev/null 2>&1 || fail "缺命令: $_cmd"
 done
 [ -n "${BAKE_KEEP:-}" ] || rm -rf "$WORK"
@@ -291,7 +301,43 @@ else
 fi
 
 # ============================================================================
-step "6/7 打三层 payload（确定性 gzip）+ 校验"
+step "5.6/7 bridge 层：仓库 bridge/ + 三个 npm 包（版本 + sha512 钉死）"
+# ============================================================================
+BRIDGE_STAGE="$WORK/stage-bridge"
+mkdir -p "$BRIDGE_STAGE/lib" "$WORK/npm"
+install -m 755 "$ROOT/bridge/dsh-bridge" "$BRIDGE_STAGE/dsh-bridge"
+for _f in "$ROOT"/bridge/lib/*.mjs; do
+    install -m 644 "$_f" "$BRIDGE_STAGE/lib/$(basename "$_f")"
+done
+printf '%s\n' "$BRIDGE_NPMS" | while IFS='|' read -r _name _ver _sha; do
+    [ -n "$_name" ] || continue
+    _base=${_name##*/}
+    _tgz="$WORK/npm/$_base-$_ver.tgz"
+    curl -fsSL --retry 3 --retry-delay 2 -o "$_tgz" "$BRIDGE_NPM_BASE/$_name/-/$_base-$_ver.tgz" || fail "下载 $_name@$_ver 失败"
+    _got=$(openssl dgst -sha512 -binary "$_tgz" | openssl base64 -A)
+    [ "$_got" = "$_sha" ] || fail "$_name@$_ver 的 sha512 与钉死值不符"
+    mkdir -p "$BRIDGE_STAGE/node_modules/$_name"
+    tar -xzf "$_tgz" -C "$BRIDGE_STAGE/node_modules/$_name" --strip-components=1 || fail "解包 $_name@$_ver 失败"
+    printf '  %s %s\n' "$_name" "$_ver"
+done
+BRIDGE_COMPONENTS=$(printf '%s\n' "$BRIDGE_NPMS" | awk -F'|' 'NF == 3 { printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), $1, $2 }')
+# 冒烟（宿主路径）：三个模块过 node --check；真 store 能在 node 层自带的 node 里 import 出两个函数。
+for _f in "$BRIDGE_STAGE"/lib/*.mjs; do
+    if ! "$NODE_STAGE/bin/node" --check "$_f" 2>"$WORK/smoke/bridge-check.err"; then
+        soft_fail "bridge 层 $(basename "$_f") 过不了 node --check（看 smoke/bridge-check.err）"
+    fi
+done
+if (cd "$BRIDGE_STAGE" && "$NODE_STAGE/bin/node" --input-type=module -e "
+import { createSnapshotStore, notifySubscribers } from '@deepseek-ai/dsh-client-store'
+if (typeof createSnapshotStore !== 'function' || typeof notifySubscribers !== 'function') process.exit(1)
+" >"$WORK/smoke/bridge-store.log" 2>&1); then
+    :
+else
+    soft_fail "bridge 层的 dsh-client-store 在 node 层自带的 node 里 import 不了（看 smoke/bridge-store.log）"
+fi
+
+# ============================================================================
+step "6/7 打四层 payload（确定性 gzip）+ 校验"
 # ============================================================================
 python3 "$ROOT/tools/build-payload.py" --kind node --version "$NODE_VER" --pnpm "$PNPM_VER" \
     --stage "$NODE_STAGE" --out "$OUT/payload"
@@ -305,6 +351,10 @@ python3 "$ROOT/tools/build-payload.py" --kind ssh --version "$SSH_VER" --stage "
     --out "$OUT/payload" --components "$SSH_COMPONENTS"
 python3 "$ROOT/tools/build-payload.py" --verify "$OUT/payload/ssh-${SSH_VER}.tar.gz" \
     --manifest "$OUT/payload/ssh.json"
+python3 "$ROOT/tools/build-payload.py" --kind bridge --version "$BRIDGE_VER" --stage "$BRIDGE_STAGE" \
+    --out "$OUT/payload" --components "$BRIDGE_COMPONENTS"
+python3 "$ROOT/tools/build-payload.py" --verify "$OUT/payload/bridge-${BRIDGE_VER}.tar.gz" \
+    --manifest "$OUT/payload/bridge.json"
 
 # ============================================================================
 step "7/7 安装树基准（回写 vendor/dsh 用）+ 报告"
@@ -358,6 +408,7 @@ PY
 NODE_TAR="$OUT/payload/node-${NODE_VER}.tar.gz"
 DSH_TAR="$OUT/payload/dsh-${BAKED}.tar.gz"
 SSH_TAR="$OUT/payload/ssh-${SSH_VER}.tar.gz"
+BRIDGE_TAR="$OUT/payload/bridge-${BRIDGE_VER}.tar.gz"
 {
     printf 'date        : %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     printf 'runner      : %s\n' "$(uname -srm)"
@@ -374,13 +425,14 @@ SSH_TAR="$OUT/payload/ssh-${SSH_VER}.tar.gz"
     printf 'dsh layer   : %s 字节 · sha256 %s\n' "$(wc -c <"$DSH_TAR" | tr -d ' ')" "$(sha256sum "$DSH_TAR" | cut -d' ' -f1)"
     printf 'ssh layer   : %s 字节 · sha256 %s（%s）\n' "$(wc -c <"$SSH_TAR" | tr -d ' ')" "$(sha256sum "$SSH_TAR" | cut -d' ' -f1)" "$SSH_COMPONENTS"
     printf 'ssh smoke   : %s（宿主路径，非 chroot）\n' "${SSH_SMOKE_VER:-空}"
+    printf 'bridge layer: %s 字节 · sha256 %s（%s）\n' "$(wc -c <"$BRIDGE_TAR" | tr -d ' ')" "$(sha256sum "$BRIDGE_TAR" | cut -d' ' -f1)" "$BRIDGE_COMPONENTS"
     printf 'smoke       : dsh --version=%s · pty rc=%s · sdk rc=%s（宿主路径，非 chroot）\n' \
         "${DSH_VER:-空}" "$PTY_RC" "$SDK_RC"
 } >"$OUT/bake-report.txt"
 cat "$OUT/bake-report.txt"
 
 if [ "$SOFT_FAIL" -ne 0 ]; then
-    printf '\nbake: 三层已产出，但有 %s 项冒烟未过（见上）\n' "$SOFT_FAIL" >&2
+    printf '\nbake: 四层已产出，但有 %s 项冒烟未过（见上）\n' "$SOFT_FAIL" >&2
     exit 1
 fi
 printf '\nbake: 完成\n'

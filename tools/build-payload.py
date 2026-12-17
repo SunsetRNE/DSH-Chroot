@@ -48,6 +48,11 @@ KINDS = {
     "ssh": {"meta": "ssh.meta.json",
             "required": ("bin/dropbear", "bin/dropbearkey", "bin/sftp-server",
                          "lib/libtomcrypt.so.1", "lib/libtommath.so.1")},
+    # bridge 层（ADR-034）：桥接代码 + DSH 层里没有的真 dsh-client-store（它运行时 import zustand / immer）。
+    "bridge": {"meta": "bridge.meta.json",
+               "required": ("dsh-bridge", "lib/index.mjs", "lib/dsh-client.mjs", "lib/ws.mjs",
+                            "node_modules/@deepseek-ai/dsh-client-store/package.json",
+                            "node_modules/zustand/package.json", "node_modules/immer/package.json")},
 }
 
 
@@ -111,9 +116,9 @@ def build(kind, stage, out_dir, version, epoch=DEFAULT_EPOCH, pnpm=None, compone
             die("node 层必须给 --pnpm（钉死的 pnpm 版本）")
         meta["version"] = version
         meta["pnpm"] = pnpm
-    elif kind == "ssh":
+    elif kind in ("ssh", "bridge"):
         if not version:
-            die("ssh 层必须给 --version（这一层的打包版本，如 1.0.0）")
+            die(kind + " 层必须给 --version（这一层的打包版本，如 1.0.0）")
         meta["version"] = version
         meta["distro"] = {"name": "ubuntu", "release": "noble", "version": "24.04", "libc": "glibc"}
         # 组件版本是给人看的（层里装的是发行版的哪个包），壳不读
@@ -217,6 +222,13 @@ def _make_stage(root, kind):
             with open(os.path.join(stage, rel), "w") as fh:
                 fh.write("stub\n")
             os.chmod(os.path.join(stage, rel), 0o755)
+    elif kind == "bridge":
+        for rel in KINDS["bridge"]["required"]:
+            full = os.path.join(stage, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w") as fh:
+                fh.write("stub\n")
+            os.chmod(full, 0o755 if rel == "dsh-bridge" else 0o644)
     else:
         os.makedirs(os.path.join(stage, "dsh"))
         with open(os.path.join(stage, "dsh", "package.json"), "w") as fh:
@@ -229,7 +241,7 @@ def selftest():
     tmp = tempfile.mkdtemp(prefix="payload-selftest.")
     ok = True
     try:
-        for kind, version in (("node", "24.21.0"), ("dsh", "0.2.0-rc.2"), ("ssh", "1.0.0")):
+        for kind, version in (("node", "24.21.0"), ("dsh", "0.2.0-rc.2"), ("ssh", "1.0.0"), ("bridge", "1.0.0")):
             stage = _make_stage(tmp, kind)
             o1, o2 = os.path.join(tmp, "o1-" + kind), os.path.join(tmp, "o2-" + kind)
             t1, m1, d1, _ = build(kind, stage, o1, version, pnpm="11.28.5")
@@ -245,7 +257,7 @@ def selftest():
                 print("FAIL 篡改后的包竟然通过了校验（%s）" % kind)
                 ok = False
         if ok:
-            print("自测通过：三层各自确定性构建 + 校验 + 篡改检测")
+            print("自测通过：四层各自确定性构建 + 校验 + 篡改检测")
         return 0 if ok else 1
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -282,9 +294,9 @@ def main(argv):
         if not args.pnpm:
             die("node 层必须给 --pnpm（钉死的 pnpm 版本）")
         version = args.version
-    elif args.kind == "ssh":
+    elif args.kind in ("ssh", "bridge"):
         if not args.version:
-            die("ssh 层必须给 --version（这一层的打包版本，如 1.0.0）")
+            die(args.kind + " 层必须给 --version（这一层的打包版本，如 1.0.0）")
         version = args.version
     else:
         baked = ledger_baked()

@@ -54,6 +54,7 @@ SSH_DIR="$BASE_DIR/ssh"                 # ssh 层（可选，ADR-033）：dropbe
 SSH_STATE_DIR="$DSH_ROOT/ssh"           # 模块域里的 ssh 状态：authorized_keys、hostkeys/（0700）
 SSHD_PID_FILE="$RUN_DIR/sshd.pid"
 SSHD_PID_STAMP="$RUN_DIR/sshd.pid.stamp"
+BRIDGE_DIR="$BASE_DIR/bridge"           # bridge 层（可选，ADR-034）：dsh-bridge + lib/*.mjs + node_modules（真 dsh-client-store / zustand / immer）
 DSH_RUNTIME=${DSH_RUNTIME:-real}
 DSH_FAULT=${DSH_FAULT:-}
 
@@ -178,6 +179,12 @@ node_ok() { [ -d "$NODE_DIR" ] && [ -f "$NODE_DIR/.layer" ]; }
 ssh_ok() {
     [ -f "$SSH_DIR/.layer" ] && [ -x "$SSH_DIR/bin/dropbear" ] && [ -x "$SSH_DIR/bin/dropbearkey" ] \
         && [ -f "$SSH_DIR/bin/sftp-server" ] && [ -f "$SSH_DIR/lib/libtomcrypt.so.1" ] && [ -f "$SSH_DIR/lib/libtommath.so.1" ]
+}
+# bridge 层装没装（可选层：inbox 里没有 bridge-*.tar.gz 时 bootstrap 照常成功，桥接不可用）
+bridge_ok() {
+    [ -f "$BRIDGE_DIR/.layer" ] && [ -x "$BRIDGE_DIR/dsh-bridge" ] && [ -f "$BRIDGE_DIR/lib/index.mjs" ] \
+        && [ -f "$BRIDGE_DIR/node_modules/@deepseek-ai/dsh-client-store/package.json" ] \
+        && [ -f "$BRIDGE_DIR/node_modules/zustand/package.json" ] && [ -f "$BRIDGE_DIR/node_modules/immer/package.json" ]
 }
 # run/sshd.pid 是不是本壳起的那个 sshd：启动时刻必须与落盘的一致（与 pid_ours 同一个道理）
 sshd_ours() {
@@ -391,6 +398,13 @@ RT_SSH=$RT_ROOT/ssh
 RT_SSH_STATE_IN=/root/.ssh
 RT_SFTP_LINK=/usr/lib/sftp-server
 RT_SSH_PORT=22
+# bridge（ADR-034）：层挂到 /opt/dsh/bridge（ro）；`ssh root@127.0.0.1 dsh-bridge` 要在 PATH 里找得到 →
+# 壳建符号链接 /usr/local/bin/dsh-bridge。桥接不是常驻进程：它读容器里的 /run/dsh-chroot/dsh.json
+# （0600，壳在 DSH 就绪后写：port + token）去连本机的 DSH web。
+RT_BRIDGE=$RT_ROOT/bridge
+RT_BRIDGE_LINK=/usr/local/bin/dsh-bridge
+RT_DSN_DIR=/run/dsh-chroot
+RT_DSN_FILE=$RT_DSN_DIR/dsh.json
 
 rt_container_rootfs() {
     if [ -n "${DSH_CONTAINER_ROOTFS:-}" ]; then printf '%s\n' "$DSH_CONTAINER_ROOTFS"; return 0; fi
@@ -427,7 +441,7 @@ rt_foreign_mounts() { # $1=rootfs -> 每行一个挂载点
     [ -n "$_r" ] || return 0
     awk -v r="$_r/" '$2 ~ "^" r { print $2 }' "$MOUNTS_FILE" 2>/dev/null | while IFS= read -r _m; do
         case $_m in
-            "$_r$RT_NODE"|"$_r$RT_DSH"|"$_r$RT_HOME_IN"|"$_r$RT_WS_IN"|"$_r$RT_SSH"|"$_r$RT_SSH_STATE_IN"|"$_r/proc"|"$_r/dev"|"$_r/dev/pts") ;;
+            "$_r$RT_NODE"|"$_r$RT_DSH"|"$_r$RT_HOME_IN"|"$_r$RT_WS_IN"|"$_r$RT_SSH"|"$_r$RT_SSH_STATE_IN"|"$_r$RT_BRIDGE"|"$_r/proc"|"$_r/dev"|"$_r/dev/pts") ;;
             *) printf '%s\n' "$_m" ;;
         esac
     done
@@ -475,8 +489,9 @@ rt_mounts_down() {
     _r=$(rt_container_rootfs)
     [ -n "$_r" ] || return 0
     rt_sshd_stop                      # 先停 sshd，再卸它的 /root/.ssh 与 /opt/dsh/ssh
+    rt_bridge_down "$_r"              # 撤 dsh-bridge 符号链接与容器里的连接信息
     rt_resolv_down
-    for _m in "$_r$RT_SSH_STATE_IN" "$_r$RT_SSH" "$_r$RT_WS_IN" "$_r$RT_HOME_IN" "$_r$RT_DSH" "$_r$RT_NODE" "$_r/dev/pts" "$_r/dev" "$_r/proc"; do
+    for _m in "$_r$RT_SSH_STATE_IN" "$_r$RT_SSH" "$_r$RT_BRIDGE" "$_r$RT_WS_IN" "$_r$RT_HOME_IN" "$_r$RT_DSH" "$_r$RT_NODE" "$_r/dev/pts" "$_r/dev" "$_r/proc"; do
         umount -l "$_m" 2>/dev/null || true
     done
     return 0
@@ -544,6 +559,15 @@ rt_mounts_up() { # $1=rootfs
     if ssh_ok; then
         rt_bind "$SSH_DIR" "$_r$RT_SSH" ro || return 1
         rt_bind "$SSH_STATE_DIR" "$_r$RT_SSH_STATE_IN" rw || return 1
+    fi
+    if bridge_ok; then
+        rt_bind "$BRIDGE_DIR" "$_r$RT_BRIDGE" ro || return 1
+        if [ -e "$_r$RT_BRIDGE_LINK" ] && [ ! -L "$_r$RT_BRIDGE_LINK" ]; then
+            log "runtime: $_r$RT_BRIDGE_LINK 已存在且不是符号链接 —— 不动它，桥接得用绝对路径调"
+        else
+            ln -sfn "$RT_BRIDGE/dsh-bridge" "$_r$RT_BRIDGE_LINK" 2>/dev/null \
+                || log "runtime: 建不了 $_r$RT_BRIDGE_LINK，桥接得用绝对路径调"
+        fi
     fi
     mount -t proc proc "$_r/proc" 2>/dev/null || true    # 已被别人挂上是常态，不算错
 
@@ -657,6 +681,12 @@ rt_prepare_dirs() { # $1=rootfs
         chmod 700 "$SSH_STATE_DIR" "$SSH_STATE_DIR/hostkeys" "$_pd$RT_SSH_STATE_IN" 2>/dev/null || true
         chmod 755 "$_pd$RT_SSH" 2>/dev/null || true
     fi
+    # bridge（ADR-034）：层装了的才准备。rootfs 里的挂载点 755，放连接信息的目录 700。
+    if bridge_ok; then
+        mkdir -p "$_pd$RT_BRIDGE" "$_pd$RT_DSN_DIR" 2>/dev/null || true
+        chmod 755 "$_pd$RT_BRIDGE" 2>/dev/null || true
+        chmod 700 "$_pd$RT_DSN_DIR" 2>/dev/null || true
+    fi
 }
 
 # 默认工作区落进工作区挂载点（ADR-031）。DSH 的默认工作区是 <Documents>/deepseek-harness/default-workspace，
@@ -712,6 +742,34 @@ rt_session_log_patch() { # $1=rootfs
 rt_patch_args() {
     printf '%s' "--patch $RT_WS_PATCH"
     if [ -f "$(rt_container_rootfs)$RT_SL_PATCH" ]; then printf ' %s' "--patch $RT_SL_PATCH"; fi
+    return 0
+}
+
+# 撤桥接在容器里留下的两样（ADR-034）：壳建的 dsh-bridge 符号链接（只删自己建的那个）与连接信息。
+rt_bridge_down() { # $1=rootfs
+    _br=$1
+    [ -n "$_br" ] || return 0
+    if [ -L "$_br$RT_BRIDGE_LINK" ] && [ "$(readlink "$_br$RT_BRIDGE_LINK" 2>/dev/null)" = "$RT_BRIDGE/dsh-bridge" ]; then
+        rm -f "$_br$RT_BRIDGE_LINK" 2>/dev/null || true
+    fi
+    rm -f "$_br$RT_DSN_FILE" 2>/dev/null || true
+    rmdir "$_br$RT_DSN_DIR" 2>/dev/null || true
+    return 0
+}
+
+# 把 DSH web 的连接信息写进容器（0600 root:root）：桥接读它连本机的 DSH。token 只进这个文件与 run/dsh.json。
+rt_dsn_up() { # $1=rootfs $2=端口 $3=token
+    _dr=$1
+    mkdir -p "$_dr$RT_DSN_DIR" 2>/dev/null || true
+    chmod 700 "$_dr$RT_DSN_DIR" 2>/dev/null || true
+    _dt="$RUN_DIR/.dsn.json.tmp"
+    ( umask 077; printf '{"port":%s,"token":"%s"}\n' "$2" "$3" >"$_dt" ) || return 1
+    chmod 600 "$_dt" 2>/dev/null || true
+    if ! mv "$_dt" "$_dr$RT_DSN_FILE" 2>/dev/null; then
+        rm -f "$_dt" 2>/dev/null || true
+        return 1
+    fi
+    chmod 600 "$_dr$RT_DSN_FILE" 2>/dev/null || true
     return 0
 }
 
@@ -918,6 +976,10 @@ rt_real_start() {
     chmod 600 "$_tmp" 2>/dev/null || true
     if ! mv "$_tmp" "$RUN_DIR/dsh.json" 2>/dev/null; then rt_fail "写 run/dsh.json 失败"; return 1; fi
 
+    if bridge_ok && ! rt_dsn_up "$_r" "$_port" "$_token"; then
+        log "runtime: ⚠️ 写不了 $_r$RT_DSN_FILE —— 桥接连不上 DSH（DSH 本身不受影响）"
+    fi
+
     log "runtime: dsh 就绪 pid=$_pid port=$_port（token 只进 run/dsh.json，不进日志）"
     return 0
 }
@@ -1062,6 +1124,11 @@ do_status() {
     else
         printf 'ssh       : stopped（port %s）\n' "$RT_SSH_PORT"
     fi
+    if bridge_ok; then
+        printf 'bridge    : 已装（%s，ro；ssh root@127.0.0.1 dsh-bridge）\n' "$RT_BRIDGE"
+    else
+        printf 'bridge    : 未装（可选层：inbox 里放 bridge-*.tar.gz + bridge.json 再 bootstrap）\n'
+    fi
     if [ -f "$RUN_DIR/layers-rw" ]; then
         printf 'layers    : rw（只读挂载失败：版本层完整性保护缺失，见 ADR-009/ADR-029）\n'
     fi
@@ -1112,6 +1179,15 @@ install_ssh_layer() { # $1=tarball $2=版本 $3=sha256（写进 .layer，下次�
     printf '{"layer":"ssh","version":"%s","sha256":"%s"}\n' "$2" "${3-}" >"$_ss/.layer" 2>/dev/null || true
     chmod 644 "$_ss/.layer" 2>/dev/null || true
     promote_layer "$_ss" "$SSH_DIR"
+}
+install_bridge_layer() { # $1=tarball $2=版本 $3=sha256（写进 .layer，下次自举靠它对账）
+    _bs="$BASE_DIR/.staging-bridge"
+    rm -rf "$_bs" 2>/dev/null || true
+    mkdir -p "$_bs" 2>/dev/null || true
+    tar -xzf "$1" -C "$_bs" 2>/dev/null || return 1
+    printf '{"layer":"bridge","version":"%s","sha256":"%s"}\n' "$2" "${3-}" >"$_bs/.layer" 2>/dev/null || true
+    chmod 644 "$_bs/.layer" 2>/dev/null || true
+    promote_layer "$_bs" "$BRIDGE_DIR"
 }
 
 # 校验链①：旁挂清单必须存在、schema/layer 要认得、sha256 要对得上。
@@ -1164,7 +1240,7 @@ layer_meta_check() { # $1=kind $2=tarball $3=旁挂清单 -> 0 一致 / 1 不一
             _ua="version=$(json_field "$_um" version) pnpm=$(json_field "$_um" pnpm)"
             _ub="version=$(json_field "$_uj" version) pnpm=$(json_field "$_uj" pnpm)"
             ;;
-        ssh)
+        ssh|bridge)
             _ua="version=$(json_field "$_um" version)"
             _ub="version=$(json_field "$_uj" version)"
             ;;
@@ -1203,51 +1279,51 @@ prune_layers() { # $1=换层前的 active（可空）
     return 0
 }
 
-# ssh 层（可选，ADR-033）的校验链：① 旁挂清单 sha256 ② 归档内 meta 与清单对账 ③ 版本号合法
-# ④ manifest.layers 的 base/ssh（没有这一行 / 还是 REPLACE_ME → 跳过并明说）。通过后把版本写进 _ssh_ver，
-# 失败时把原因写进 _ssh_err 并已经 log + mark，调用方直接 return 30。
-ssh_layer_verify() { # $1=tarball $2=sha256
-    _sv_tar=$1
-    _sv_sha=$2
-    _ssh_err=""
-    verify_sidecar ssh "$_sv_tar" "$_sv_sha" || { _ssh_err="sha256-mismatch"; mark "BOOTSTRAP verify-failed"; return 30; }
-    layer_meta_check ssh "$_sv_tar" "$INBOX_DIR/ssh.json" || { _ssh_err="meta-mismatch"; mark "BOOTSTRAP verify-failed"; return 30; }
-    _ssh_ver=$(json_field "$INBOX_DIR/ssh.json" version)
-    if ! ver_ok "$_ssh_ver"; then
-        _ssh_err="version-invalid"
-        log "ssh.json 的 version 不是合法版本号（${_ssh_ver:-空}）"
+# 可选层（ssh / bridge，ADR-033 / ADR-034）的校验链：① 旁挂清单 sha256 ② 归档内 meta 与清单对账
+# ③ 版本号合法 ④ manifest.layers 的 base/<层名>（没有这一行 / 还是 REPLACE_ME → 跳过并明说）。
+# 通过后把版本写进 _opt_ver；失败时把原因写进 _opt_err 并已经 log + mark，调用方直接 return 30。
+opt_layer_verify() { # $1=层名 $2=tarball $3=sha256
+    _ov_kind=$1; _ov_tar=$2; _ov_sha=$3
+    _opt_ver=""; _opt_err=""
+    verify_sidecar "$_ov_kind" "$_ov_tar" "$_ov_sha" || { _opt_err="sha256-mismatch"; mark "BOOTSTRAP verify-failed"; return 30; }
+    layer_meta_check "$_ov_kind" "$_ov_tar" "$INBOX_DIR/$_ov_kind.json" || { _opt_err="meta-mismatch"; mark "BOOTSTRAP verify-failed"; return 30; }
+    _opt_ver=$(json_field "$INBOX_DIR/$_ov_kind.json" version)
+    if ! ver_ok "$_opt_ver"; then
+        _opt_err="version-invalid"
+        log "$_ov_kind.json 的 version 不是合法版本号（${_opt_ver:-空}）"
         mark "BOOTSTRAP verify-failed"; return 30
     fi
     if [ -n "$MANIFEST_FILE" ] && [ "$(json_bool "$MANIFEST_FILE" verify_layer_hashes)" != "false" ]; then
-        _sv_m=$(json_field "$MANIFEST_FILE" "base/ssh")
-        _sv_m=${_sv_m#sha256:}
-        if [ -z "$_sv_m" ]; then
-            log "manifest.layers 里没有 base/ssh → 跳过 ssh 层的清单比对（发布前把它填上，与 node / dsh 同样对待）"
-        elif [ "$_sv_m" = "REPLACE_ME" ]; then
-            log "manifest.layers 的 base/ssh 还是 REPLACE_ME（开发包）→ 跳过 ssh 层的清单比对"
-        elif [ "$_sv_m" != "$_sv_sha" ]; then
-            _ssh_err="sha256-mismatch"
-            log "ssh 层与 manifest.layers 不符：base/ssh 清单 $_sv_m 实得 $_sv_sha"
+        _ov_m=$(json_field "$MANIFEST_FILE" "base/$_ov_kind")
+        _ov_m=${_ov_m#sha256:}
+        if [ -z "$_ov_m" ]; then
+            log "manifest.layers 里没有 base/$_ov_kind → 跳过 $_ov_kind 层的清单比对（发布前把它填上，与 node / dsh 同样对待）"
+        elif [ "$_ov_m" = "REPLACE_ME" ]; then
+            log "manifest.layers 的 base/$_ov_kind 还是 REPLACE_ME（开发包）→ 跳过 $_ov_kind 层的清单比对"
+        elif [ "$_ov_m" != "$_ov_sha" ]; then
+            _opt_err="sha256-mismatch"
+            log "$_ov_kind 层与 manifest.layers 不符：base/$_ov_kind 清单 $_ov_m 实得 $_ov_sha"
             mark "BOOTSTRAP verify-failed"; return 30
         else
-            log "ssh 层 sha256 与 manifest.layers 一致"
+            log "$_ov_kind 层 sha256 与 manifest.layers 一致"
         fi
     fi
     return 0
 }
 
-# ssh 层装进 base/ssh：已装层的版本与内容哈希都和 inbox 的 tarball 相同才复用（与 Node 层同一个规矩）。
+# 可选层装进它的目录：已装层的版本与内容哈希都和 inbox 的 tarball 相同才复用（与 Node 层同一个规矩）。
 # 失败时已经 mark，调用方直接 return 40。
-ssh_layer_install() { # $1=tarball $2=sha256
-    _si_ver=$(json_field "$SSH_DIR/.layer" version)
-    _si_sha=$(json_field "$SSH_DIR/.layer" sha256)
-    if ssh_ok && [ -n "$_si_ver" ] && [ "$_si_ver" = "$_ssh_ver" ] \
-        && [ -n "$2" ] && [ "$2" = "$_si_sha" ]; then
-        log "ssh 层已是 $_si_ver（sha256 与 inbox 一致），复用（不重装）"
-        chmod 644 "$SSH_DIR/.layer" 2>/dev/null || true
+opt_layer_install() { # $1=层名 $2=层目录 $3=ok 函数名 $4=安装函数名 $5=tarball $6=sha256（版本取自 _opt_ver）
+    _oi_kind=$1; _oi_dir=$2; _oi_ok=$3; _oi_install=$4; _oi_tar=$5; _oi_sha=$6
+    _oi_ver=$(json_field "$_oi_dir/.layer" version)
+    _oi_cur=$(json_field "$_oi_dir/.layer" sha256)
+    if "$_oi_ok" && [ -n "$_oi_ver" ] && [ "$_oi_ver" = "$_opt_ver" ] \
+        && [ -n "$_oi_sha" ] && [ "$_oi_sha" = "$_oi_cur" ]; then
+        log "$_oi_kind 层已是 $_oi_ver（sha256 与 inbox 一致），复用（不重装）"
+        chmod 644 "$_oi_dir/.layer" 2>/dev/null || true
     else
-        if ! install_ssh_layer "$1" "$_ssh_ver" "$2"; then
-            log "ssh 层安装失败（解包或切换）"
+        if ! "$_oi_install" "$_oi_tar" "$_opt_ver" "$_oi_sha"; then
+            log "$_oi_kind 层安装失败（解包或切换）"
             mark "BOOTSTRAP switch-failed"; return 40
         fi
     fi
@@ -1260,36 +1336,50 @@ do_bootstrap() {
 
     _node_tar=$(first_match "$INBOX_DIR/node-*.tar.gz") || _node_tar=""
     _dsh_tar=$(first_match "$INBOX_DIR/dsh-*.tar.gz") || _dsh_tar=""
-    _ssh_tar=$(first_match "$INBOX_DIR/ssh-*.tar.gz") || _ssh_tar=""      # 可选层（ADR-033）
-    _ssh_ver=""
+    _ssh_tar=$(first_match "$INBOX_DIR/ssh-*.tar.gz") || _ssh_tar=""            # 可选层（ADR-033）
+    _bridge_tar=$(first_match "$INBOX_DIR/bridge-*.tar.gz") || _bridge_tar=""   # 可选层（ADR-034）
+    _ssh_ver=""; _bridge_ver=""
     _ready=0
     [ "$(boot_state)" = "ready" ] && _ready=1
-    _ssh_sha=""
-    [ -n "$_ssh_tar" ] && _ssh_sha=$(sha256sum "$_ssh_tar" 2>/dev/null | cut -d' ' -f1)
-    # inbox 里新放了一份 ssh 层（已装的那份哈希对不上）也算「没就绪」，要走到下面去装
-    _ssh_same=1
-    if [ -n "$_ssh_tar" ] && { [ -z "$_ssh_sha" ] || [ "$_ssh_sha" != "$(json_field "$SSH_DIR/.layer" sha256)" ]; }; then
-        _ssh_same=0
+    # 可选层：inbox 里新放了一份（已装的那份哈希对不上）也算「没就绪」，要走到下面去装
+    _ssh_sha=""; _ssh_same=1
+    if [ -n "$_ssh_tar" ]; then
+        _ssh_sha=$(sha256sum "$_ssh_tar" 2>/dev/null | cut -d' ' -f1)
+        if [ -z "$_ssh_sha" ] || [ "$_ssh_sha" != "$(json_field "$SSH_DIR/.layer" sha256)" ]; then _ssh_same=0; fi
+    fi
+    _bridge_sha=""; _bridge_same=1
+    if [ -n "$_bridge_tar" ]; then
+        _bridge_sha=$(sha256sum "$_bridge_tar" 2>/dev/null | cut -d' ' -f1)
+        if [ -z "$_bridge_sha" ] || [ "$_bridge_sha" != "$(json_field "$BRIDGE_DIR/.layer" sha256)" ]; then _bridge_same=0; fi
     fi
 
     if [ -z "$_node_tar" ] || [ -z "$_dsh_tar" ]; then
         if [ "$_ready" -eq 1 ]; then
             # 装完就把 inbox 里的 tarball 删掉省空间是常见做法：已装层保留，不算缺件
-            if [ -z "$_ssh_tar" ]; then
+            if [ -z "$_ssh_tar" ] && [ -z "$_bridge_tar" ]; then
                 log "inbox 里没有完整的 payload，已装层保留；要换层就把四个文件都放回 inbox"
                 mark "BOOTSTRAP already-ready"; return 10
             fi
-            if [ "$_ssh_same" -eq 1 ]; then
-                log "inbox 里没有 node / dsh 的 tarball（已装层保留），ssh 层与已装的一致：already ready"
+            if [ "$_ssh_same" -eq 1 ] && [ "$_bridge_same" -eq 1 ]; then
+                log "inbox 里没有 node / dsh 的 tarball（已装层保留），可选层与已装的一致：already ready"
                 mark "BOOTSTRAP already-ready"; return 10
             fi
-            # inbox 里只有 ssh 层（node / dsh 的 tarball 早删了）：node / dsh 一律不动，单独走 ssh 那条链。
+            # inbox 里只有可选层（node / dsh 的 tarball 早删了）：node / dsh 一律不动，单独走可选层那条链。
             # 先校验、后停实例、再装 —— 校验不过时正在跑的容器不受影响，bootstrap.json 也保持原样
             # （verify_sidecar 会往里写 failed，那说的是 node / dsh，不是这里）。
-            log "inbox 里只有 ssh 层：只装 ssh 层，node / dsh 不动"
+            log "inbox 里只有可选层：只装可选层，node / dsh 不动"
             _sb_keep=""
             [ -f "$BOOT_FILE" ] && _sb_keep=$(cat "$BOOT_FILE" 2>/dev/null)
-            if ! ssh_layer_verify "$_ssh_tar" "$_ssh_sha"; then
+            _sb_ok=1
+            if [ "$_ssh_same" -eq 0 ]; then
+                opt_layer_verify ssh "$_ssh_tar" "$_ssh_sha" || _sb_ok=0
+                _ssh_ver=$_opt_ver
+            fi
+            if [ "$_sb_ok" -eq 1 ] && [ "$_bridge_same" -eq 0 ]; then
+                opt_layer_verify bridge "$_bridge_tar" "$_bridge_sha" || _sb_ok=0
+                _bridge_ver=$_opt_ver
+            fi
+            if [ "$_sb_ok" -ne 1 ]; then
                 if [ -n "$_sb_keep" ]; then
                     printf '%s\n' "$_sb_keep" >"$BOOT_FILE" 2>/dev/null || true
                     chmod 600 "$BOOT_FILE" 2>/dev/null || true
@@ -1300,11 +1390,19 @@ do_bootstrap() {
                 log "有活跃实例，先停再换层"
                 do_stop >/dev/null 2>&1
                 if pid_alive; then
-                    log "停不掉活跃实例，ssh 层没装"; mark "BOOTSTRAP stop-failed"; return 20
+                    log "停不掉活跃实例，可选层没装"; mark "BOOTSTRAP stop-failed"; return 20
                 fi
             fi
-            ssh_layer_install "$_ssh_tar" "$_ssh_sha" || return 40
-            log "bootstrap 完成（只装了 ssh 层）：ssh=$_ssh_ver"
+            _sb_done=""
+            if [ "$_ssh_same" -eq 0 ]; then
+                opt_layer_install ssh "$SSH_DIR" ssh_ok install_ssh_layer "$_ssh_tar" "$_ssh_sha" || return 40
+                _sb_done="ssh=$_ssh_ver"
+            fi
+            if [ "$_bridge_same" -eq 0 ]; then
+                opt_layer_install bridge "$BRIDGE_DIR" bridge_ok install_bridge_layer "$_bridge_tar" "$_bridge_sha" || return 40
+                _sb_done="${_sb_done:+$_sb_done }bridge=$_bridge_ver"
+            fi
+            log "bootstrap 完成（只装了可选层）：$_sb_done"
             mark "BOOTSTRAP ok"; return 0
         fi
         boot_write running downloading 0 "" ""
@@ -1318,7 +1416,7 @@ do_bootstrap() {
         mark "BOOTSTRAP payload-missing"; return 30
     fi
 
-    # 两层都在：先算哈希，与「已装的那两层」对账。相同 = 真的就绪（幂等，回 10）；不同 = 有新层要换。
+相同 = 真的就绪（幂等，回 10）；不同 = 有新层要换。
     # 旧实现只看 bootstrap.json 的 state，一旦 ready 就永远回 10 —— install 新层后再 bootstrap
     # 永远是 no-op，升级路径不通（测试里靠手动删 bootstrap.json 绕过）。
     _node_sha=$(sha256sum "$_node_tar" 2>/dev/null | cut -d' ' -f1)
@@ -1326,7 +1424,7 @@ do_bootstrap() {
     _cur_node_sha=$(json_field "$NODE_DIR/.layer" sha256)
     _cur_dsh_sha=$(json_field "$(dsh_dir_of "$(active_layer 2>/dev/null || true)")/.layer" sha256)
     if [ "$_ready" -eq 1 ] && [ -n "$_node_sha" ] && [ "$_node_sha" = "$_cur_node_sha" ] \
-        && [ -n "$_dsh_sha" ] && [ "$_dsh_sha" = "$_cur_dsh_sha" ] && [ "$_ssh_same" -eq 1 ]; then
+        && [ -n "$_dsh_sha" ] && [ "$_dsh_sha" = "$_cur_dsh_sha" ] && [ "$_ssh_same" -eq 1 ] && [ "$_bridge_same" -eq 1 ]; then
         log "bootstrap already ready"; mark "BOOTSTRAP already-ready"; return 10
     fi
     if [ "$_ready" -eq 1 ]; then
@@ -1359,13 +1457,19 @@ do_bootstrap() {
         log "node.json 的 version 不是合法版本号（${_node_ver:-空}）—— 不拿它拼路径"
         mark "BOOTSTRAP verify-failed"; return 30
     fi
-    # ssh 层（可选，ADR-033）：inbox 里有就按同一套校验链走；没有就跳过，不算缺件。
+    # 可选层（ssh / bridge）：inbox 里有就按同一套校验链走；没有就跳过，不算缺件。
     if [ -n "$_ssh_tar" ]; then
-        ssh_layer_verify "$_ssh_tar" "$_ssh_sha" \
-            || { [ -n "$_ssh_err" ] && boot_write failed verifying 40 "$_ssh_err" ""; return 30; }
+        opt_layer_verify ssh "$_ssh_tar" "$_ssh_sha" \
+            || { [ -n "$_opt_err" ] && boot_write failed verifying 40 "$_opt_err" ""; return 30; }
+        _ssh_ver=$_opt_ver
+    fi
+    if [ -n "$_bridge_tar" ]; then
+        opt_layer_verify bridge "$_bridge_tar" "$_bridge_sha" \
+            || { [ -n "$_opt_err" ] && boot_write failed verifying 40 "$_opt_err" ""; return 30; }
+        _bridge_ver=$_opt_ver
     fi
 
-    # manifest.layers：模块包带的层哈希（guards.verify_layer_hashes）。带真值就必须对得上；
+带真值就必须对得上；
     # REPLACE_ME（开发包）或压根没有这一项时跳过并明说 —— 发布模式的生成器不会让 REPLACE_ME 出模块包。
     if [ -n "$MANIFEST_FILE" ] && [ "$(json_bool "$MANIFEST_FILE" verify_layer_hashes)" != "false" ]; then
         _mnode=$(json_field "$MANIFEST_FILE" "base/node")
@@ -1415,17 +1519,25 @@ do_bootstrap() {
         fi
     fi
 
-    # --- ssh 层（可选）：版本与内容哈希都对得上才复用，和 Node 层同一个规矩 ---
+    # --- 可选层：版本与内容哈希都对得上才复用，和 Node 层同一个规矩 ---
     if [ -n "$_ssh_tar" ]; then
-        ssh_layer_install "$_ssh_tar" "$_ssh_sha" \
+        opt_layer_install ssh "$SSH_DIR" ssh_ok install_ssh_layer "$_ssh_tar" "$_ssh_sha" \
             || { boot_write failed unpacking 70 "switch-failed" ""; return 40; }
     elif [ -d "$SSH_DIR" ]; then
         log "inbox 里没有 ssh-*.tar.gz，已装的 ssh 层保留"
     else
         log "inbox 里没有 ssh-*.tar.gz，base/ssh 也没有：sshd 不会起（可选层，ADR-033）"
     fi
+    if [ -n "$_bridge_tar" ]; then
+        opt_layer_install bridge "$BRIDGE_DIR" bridge_ok install_bridge_layer "$_bridge_tar" "$_bridge_sha" \
+            || { boot_write failed unpacking 70 "switch-failed" ""; return 40; }
+    elif [ -d "$BRIDGE_DIR" ]; then
+        log "inbox 里没有 bridge-*.tar.gz，已装的 bridge 层保留"
+    else
+        log "inbox 里没有 bridge-*.tar.gz，base/bridge 也没有：桥接不可用（可选层，ADR-034）"
+    fi
 
-    # 换层前那一层：清理时要留着当回退目标
+
     _prev_layer=$(active_layer 2>/dev/null || true)
 
     # --- DSH 层 ---
@@ -1449,7 +1561,7 @@ do_bootstrap() {
 
     boot_write ready ready 100 "" "$_ver"
     prune_layers "$_prev_layer"
-    log "bootstrap 完成：node=$_node_ver dsh=$_ver${_ssh_ver:+ ssh=$_ssh_ver}"
+    log "bootstrap 完成：node=$_node_ver dsh=$_ver${_ssh_ver:+ ssh=$_ssh_ver}${_bridge_ver:+ bridge=$_bridge_ver}"
     mark "BOOTSTRAP ok"; return 0
 }
 
@@ -1465,8 +1577,9 @@ do_install() {
         node-*.tar.gz) _kind=node ;;
         dsh-*.tar.gz)  _kind=dsh ;;
         ssh-*.tar.gz)  _kind=ssh ;;
-        node.json|dsh.json|ssh.json) _kind=json ;;
-        *) log "install: 只接受 node-*.tar.gz / dsh-*.tar.gz / ssh-*.tar.gz / node.json / dsh.json / ssh.json（看的是文件名：$_b）"; mark "INSTALL bad-arg"; return 30 ;;
+        bridge-*.tar.gz) _kind=bridge ;;
+        node.json|dsh.json|ssh.json|bridge.json) _kind=json ;;
+        *) log "install: 只接受 node-*.tar.gz / dsh-*.tar.gz / ssh-*.tar.gz / bridge-*.tar.gz / node.json / dsh.json / ssh.json / bridge.json（看的是文件名：$_b）"; mark "INSTALL bad-arg"; return 30 ;;
     esac
     # 先拷到临时名，成功了才轮换：cp 失败（空间不够 / 源文件读不了）时 inbox 里的旧件原封不动。
     # 旧实现先 rm 旧 tarball 再 cp，cp 一失败 inbox 就空了。代价是峰值空间 = 旧 + 新。
@@ -1486,6 +1599,7 @@ do_install() {
         node) for _old in "$INBOX_DIR"/node-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
         dsh)  for _old in "$INBOX_DIR"/dsh-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
         ssh)  for _old in "$INBOX_DIR"/ssh-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
+        bridge) for _old in "$INBOX_DIR"/bridge-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
     esac
     if ! mv -f "$_tmp" "$INBOX_DIR/$_b" 2>/dev/null; then
         rm -f "$_tmp" 2>/dev/null || true

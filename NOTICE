@@ -70,3 +70,19 @@ Why:        The minimal chroot-distro rootfs has no sshd. dropbear is the sshd
             (key-only, 127.0.0.1 only); it has no SFTP of its own, so OpenSSH's
             sftp-server is used for the sftp subsystem; dropbear links against
             libtomcrypt / libtommath, which the rootfs does not ship.
+
+bridge payload layer — dsh-client-store, zustand, immer (MIT)
+------------------------------------------------------------
+Files:      dsh-bridge, lib/*.mjs and node_modules/{@deepseek-ai/dsh-client-store,
+            zustand, immer} inside the bridge-<ver>.tar.gz payload layer (a build
+            artifact of tools/bake.sh; not committed to this repository).
+Source:     Unmodified npm packages, pinned by version and sha512 in tools/bake.sh
+            (BRIDGE_NPMS):
+              @deepseek-ai/dsh-client-store  0.3.0-rc.2  MIT
+              zustand                        4.5.7      MIT
+              immer                          10.2.0     MIT
+            Each package keeps its own LICENSE file inside the layer.
+            dsh-bridge and lib/*.mjs are this repository's own code (MIT).
+Why:        The DSH payload layer ships no @deepseek-ai/dsh-client-store (a browser
+            build provides it); the bridge runs DSH's web client packages under
+            plain Node and needs the real store, which imports zustand and immer.

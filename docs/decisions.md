@@ -1776,3 +1776,48 @@ ADR-031（overlay 机制、第二个 `--patch`）· [guide §8](./guide.md) 隐�
 ### 相关
 
 ADR-009（只读版本层）· ADR-024（payload 交付）· ADR-029（挂载表、退出码 60）· ADR-031（工作区）· [payload.md](./payload.md) · [guide §9](./guide.md)。
+
+## ADR-034 桥接：容器里的 Node 进程，经 SSH 的 stdio 把 DSH 的 web 客户端包对外（可选层 bridge）  ← **本次决定**
+
+- **背景**：Compose 应用（第一版聊天闭环 + 文件，第二版终端）需要一条进 DSH 的通道。DSH 的 web 端口只说 HTTP，且要 token（`run/dsh.json` 是 0600 root，应用读不到）。2026-12-17 用户定了四件事：载体按源码定、通道走 SSH 的 stdio、端到端发一条真实 prompt、`dsh-client-store` 带真包重新烘焙。
+
+### 决定 A：载体是 DSH 的 web 客户端包，不是 sdk 协议
+
+- 依据（源码）：sdk 协议（`dsh-sdk-protocol`）的请求表只有 `initialize` / `session/prompt` / `session/query` / `session/resume` / `session/wait` / `working-directory/get|set` / `shutdown` —— **没有会话列表，也没有取消**；
+  web 客户端（`dsh-api-session-controller` 的 `/client`）有 `session/list`、`create`、`prompt`、`cancel`、`control`、`events`、`observeEvent`、`state`、`projections`、`rename`、`fork`、`search`、`selectModel`、`attachment`、`updateQueue` 与一整套 `workspace/*`。
+- 做法：桥接在容器里用 DSH 层的 Node 把这些客户端包装配进一个 Cordis Context（`/connect` 换签名 cookie → 自写最小 WebSocket 客户端连 `/api/remote.mux` →
+  connection → typert-registry → api-gateway → api-remotes → client-file-upload → api-session-controller），再把 `sessions` / `SessionFace` / `eventSource` 翻译成自己的窄接口（[bridge.md](./bridge.md)）。
+- 代价：这套接口是 DSH 的内部 API（构建时生成的 Typert Remote），不是对外承诺；桥接层与烘焙的 DSH 版本配套。
+
+### 决定 B：应用 ↔ 桥接走 SSH 的 stdio，不开第二个端口
+
+- `ssh root@127.0.0.1 dsh-bridge`：按行 JSON-RPC 2.0（请求 / 响应 / 通知），日志一律走 stderr。文件走 SFTP，第二版终端复用同一条 SSH。
+- 桥接不是常驻进程：一条 SSH 连接一个进程。壳在 DSH 就绪后把 `{port, token}` 写进容器 `/run/dsh-chroot/dsh.json`（0600，目录 0700），桥接读它连本机的 DSH web；停容器时撤掉。
+- mux 连接断了要重新 `/connect` 换新 peer（服务端源码：peer 的寿命绑在 mux 连接上），桥接自己重连并重新打开会话。
+
+### 决定 C：bridge 是独立的可选层，带真 `dsh-client-store`
+
+- 层内容：`dsh-bridge`、`lib/*.mjs`、`node_modules/{@deepseek-ai/dsh-client-store, zustand, immer}`；三个 npm 包按版本 + sha512 钉在 `tools/bake.sh`。
+  DSH 层与 vendor 基准都不动（用户要的是「带真包、重新烘焙」；做成独立一层，重装时不用动 215 MB 的 DSH 层）。
+- 壳：与 ssh 层同一套可选层机制（bootstrap 校验链、版本 + 哈希复用、inbox 里只有可选层时单独装、`status` 一行）；层 ro 挂 `/opt/dsh/bridge`，PATH 里的入口 `/usr/local/bin/dsh-bridge` 由壳建符号链接。
+
+### 决定 D：现在不做的
+
+不做附件上传（第一版）；不做工作区管理（文件走 SFTP）；不把桥接做成常驻服务；不替用户配模型凭据。
+
+### 代价（明码标价）
+
+1. 桥接要养三样垫片：自写 WebSocket 客户端、浏览器包的装载器、带 cookie 罐的 fetch。DSH 客户端包升级时这三样要跟着看。
+2. 桥接进程以 root 跑在容器里（SSH 就是 root）：它能做的事等于容器里的 root。
+3. 多一层要烘（三个 npm 包）。`tools/bake.sh` 的 bridge 段与 ssh 段一样，**尚未在烘焙机跑过**。
+4. 端到端只验到「prompt 被接受、事件流到 `turn/end`」：这台设备的 DSH 没有配 DeepSeek API Key，模型那一步报 `MISSING_CREDENTIAL`，**助手回复的文本没验到**。
+
+### 重审触发
+
+- DSH 升级后桥接冒烟不过 → 按新客户端包改装配；
+- 要附件 / 工作区管理 → 扩桥接接口；
+- 要多端同时在线 → 评估常驻桥接进程 + 它自己的端口与令牌。
+
+### 相关
+
+ADR-033（ssh 层、通道）· ADR-009（只读版本层）· ADR-024（payload 交付）· [bridge.md](./bridge.md) · [payload.md](./payload.md) · [guide §10](./guide.md)。

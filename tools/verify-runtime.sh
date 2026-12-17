@@ -12,12 +12,14 @@
 # --patch overlay）和 /home/workspace 挂载点（生产环境由模块保留），收尾时把**自己建的**撤掉。
 #
 # 用法:
-#   sh tools/verify-runtime.sh <容器rootfs> <node层目录> <dsh层目录> [ssh层目录]
+#   sh tools/verify-runtime.sh <容器rootfs> <node层目录> <dsh层目录> [ssh层目录] [bridge层目录]
 # 例:
 #   sh tools/verify-runtime.sh /data/local/chroot-distro/ubuntu \
 #       /data/local/dsh/base/node /data/local/dsh/base/dsh-0.3.0-rc.2
 #   给了第 4 个参数就带上可选的 ssh 层（ADR-033）：多验 sshd（只听 127.0.0.1:22、仅密钥）、主机密钥、
 #   /root/.ssh 挂载、sftp 符号链接；不给就完全不碰 ssh（不装层时 sshd 本来就不起）。
+#   第 5 个参数是可选的 bridge 层（ADR-034）：多验 /opt/dsh/bridge（ro）、/usr/local/bin/dsh-bridge 符号链接、
+#   容器里的连接信息 /run/dsh-chroot/dsh.json（0600，port / token 与 run/dsh.json 一致）、停容器时都撤掉。
 #
 # 退出码: 0=全通过  1=有断言失败  2=参数/环境不对
 #
@@ -38,6 +40,7 @@ ROOTFS=$1
 NODE_DIR=$2
 DSH_DIR=$3
 SSH_DIR=${4:-}                       # 可选：ssh 层目录（不给 = 不验 ssh）
+BRIDGE_DIR=${5:-}                    # 可选：bridge 层目录（不给 = 不验桥接）
 HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 REPO=$(dirname "$HERE")
 SVC="$REPO/service.sh"
@@ -78,9 +81,20 @@ if [ -n "$SSH_DIR" ]; then
     done
     SSH_FP=$(fingerprint "$SSH_DIR/.layer")
 fi
+BRIDGE_VER=""
+BRIDGE_FP=""
+if [ -n "$BRIDGE_DIR" ]; then
+    BRIDGE_VER=$(layer_version "$BRIDGE_DIR")
+    [ -n "$BRIDGE_VER" ] || { echo "$BRIDGE_DIR/.layer 里读不到 version——先装 bridge 层；本脚本不代写 .layer" >&2; exit 2; }
+    for _f in dsh-bridge lib/index.mjs lib/dsh-client.mjs lib/ws.mjs \
+        node_modules/@deepseek-ai/dsh-client-store/package.json node_modules/zustand/package.json node_modules/immer/package.json; do
+        [ -e "$BRIDGE_DIR/$_f" ] || { echo "bridge 层缺 $BRIDGE_DIR/$_f" >&2; exit 2; }
+    done
+    BRIDGE_FP=$(fingerprint "$BRIDGE_DIR/.layer")
+fi
 
 T=/data/local/tmp/dsh-rt-probe.$$
-mkdir -p "$T/base/node" "$T/base/dsh-$VER" "$T/base/ssh" "$T/data" "$T/inbox" "$T/run" "$T/log" 2>/dev/null || {
+mkdir -p "$T/base/node" "$T/base/dsh-$VER" "$T/base/ssh" "$T/base/bridge" "$T/data" "$T/inbox" "$T/run" "$T/log" 2>/dev/null || {
     echo "建临时 DSH_ROOT 失败：$T" >&2; exit 2
 }
 # rootfs 里这两样若本来就有（模块已经起过容器），收尾时不撤
@@ -89,16 +103,22 @@ HAD_WS_PATCH=0; [ -e "$ROOTFS/etc/dsh-chroot" ] && HAD_WS_PATCH=1
 # ssh 层的两个挂载点同理（真正的容器若已装 ssh 层并起过，它们本来就在）
 HAD_SSH_MP=0; [ -d "$ROOTFS/opt/dsh/ssh" ] && HAD_SSH_MP=1
 HAD_SSH_STATE=0; [ -d "$ROOTFS/root/.ssh" ] && HAD_SSH_STATE=1
+HAD_BRIDGE_MP=0; [ -d "$ROOTFS/opt/dsh/bridge" ] && HAD_BRIDGE_MP=1
+HAD_DSN_DIR=0; [ -d "$ROOTFS/run/dsh-chroot" ] && HAD_DSN_DIR=1
 set --
 mount --bind "$NODE_DIR" "$T/base/node" 2>/dev/null || { echo "bind node 层失败" >&2; exit 2; }
 mount --bind "$DSH_DIR" "$T/base/dsh-$VER" 2>/dev/null || { echo "bind dsh 层失败" >&2; exit 2; }
 [ -z "$SSH_DIR" ] || mount --bind "$SSH_DIR" "$T/base/ssh" 2>/dev/null || { echo "bind ssh 层失败" >&2; exit 2; }
+[ -z "$BRIDGE_DIR" ] || mount --bind "$BRIDGE_DIR" "$T/base/bridge" 2>/dev/null || { echo "bind bridge 层失败" >&2; exit 2; }
 
 cleanup() {
     DSH_ROOT=$T DSH_RUNTIME=real sh "$SVC" stop >/dev/null 2>&1
     umount -l "$T/base/dsh-$VER" 2>/dev/null
     umount -l "$T/base/node" 2>/dev/null
     [ -z "$SSH_DIR" ] || umount -l "$T/base/ssh" 2>/dev/null
+    [ -z "$BRIDGE_DIR" ] || umount -l "$T/base/bridge" 2>/dev/null
+    [ "$HAD_DSN_DIR" = 1 ] || rmdir "$ROOTFS/run/dsh-chroot" 2>/dev/null
+    [ "$HAD_BRIDGE_MP" = 1 ] || rmdir "$ROOTFS/opt/dsh/bridge" 2>/dev/null
     [ "$HAD_SSH_STATE" = 1 ] || rmdir "$ROOTFS/root/.ssh" 2>/dev/null
     [ "$HAD_SSH_MP" = 1 ] || rmdir "$ROOTFS/opt/dsh/ssh" 2>/dev/null
     [ "$HAD_WS_PATCH" = 1 ] || {
@@ -117,6 +137,7 @@ printf '%s\n' "$VER" >"$T/active"
 echo "== 环境 =="
 printf '  rootfs=%s\n  node=%s (%s)\n  dsh=%s (%s)\n' "$ROOTFS" "$NODE_DIR" "$NODE_VER" "$DSH_DIR" "$VER"
 [ -z "$SSH_DIR" ] || printf '  ssh=%s (%s)\n' "$SSH_DIR" "$SSH_VER"
+[ -z "$BRIDGE_DIR" ] || printf '  bridge=%s (%s)\n' "$BRIDGE_DIR" "$BRIDGE_VER"
 
 echo
 echo "== 1) start（real 分支） =="
@@ -299,6 +320,38 @@ if [ -n "$SSH_DIR" ]; then
     [ "$(stat -c %a "$T/log/sshd.log" 2>/dev/null)" = "600" ] && ok "sshd.log 0600"         || no "sshd.log 权限不对" "$(stat -c %a "$T/log/sshd.log" 2>/dev/null || echo 无)"
 fi
 
+if [ -n "$BRIDGE_DIR" ]; then
+    echo
+    echo "== 6c) bridge 层（ADR-034）：层 ro 挂、PATH 里的入口、容器里的连接信息 =="
+    _m=$(grep " $ROOTFS/opt/dsh/bridge " /proc/mounts 2>/dev/null | tail -n1 | cut -d' ' -f4)
+    if [ "$(stat -c %i "$T/base/bridge" 2>/dev/null)" = "$(stat -c %i "$ROOTFS/opt/dsh/bridge" 2>/dev/null)" ]; then
+        case ",$_m," in *,ro,*) ok "层挂载：/opt/dsh/bridge（ro）" ;; *) no "/opt/dsh/bridge 不是 ro" "flags=$_m" ;; esac
+    else
+        no "/opt/dsh/bridge 不是 bridge 层那份目录"
+    fi
+    [ "$(readlink "$ROOTFS/usr/local/bin/dsh-bridge" 2>/dev/null)" = "/opt/dsh/bridge/dsh-bridge" ] \
+        && ok "PATH 里的入口：/usr/local/bin/dsh-bridge → /opt/dsh/bridge/dsh-bridge" || no "dsh-bridge 符号链接不对"
+    _dsn="$ROOTFS/run/dsh-chroot/dsh.json"
+    if [ -f "$_dsn" ]; then
+        [ "$(stat -c %a "$_dsn" 2>/dev/null)" = "600" ] && ok "连接信息 0600" \
+            || no "连接信息权限不对" "$(stat -c %a "$_dsn" 2>/dev/null)"
+        [ "$(stat -c %a "$ROOTFS/run/dsh-chroot" 2>/dev/null)" = "700" ] && ok "连接信息目录 0700" \
+            || no "连接信息目录权限不对" "$(stat -c %a "$ROOTFS/run/dsh-chroot" 2>/dev/null)"
+        _dp=$(sed -n 's/.*"port":\([0-9][0-9]*\).*/\1/p' "$_dsn" 2>/dev/null | head -n1)
+        _dt=$(sed -n 's/.*"token":"\([^"]*\)".*/\1/p' "$_dsn" 2>/dev/null | head -n1)
+        if [ "$_dp" = "$PORT" ] && [ -n "$_dt" ] && [ "$_dt" = "$TOKEN" ]; then
+            ok "连接信息里的 port / token 与 run/dsh.json 一致（不打印）"
+        else
+            no "连接信息与 run/dsh.json 对不上" "port=${_dp:-空}（run/dsh.json 是 $PORT）· token 长度 ${#_dt}"
+        fi
+    else
+        no "容器里没有 /run/dsh-chroot/dsh.json"
+    fi
+    _ck=$(chroot "$ROOTFS" /usr/bin/env -i PATH=/opt/dsh/node/bin:/usr/bin:/bin LD_LIBRARY_PATH=/opt/dsh/node/lib \
+        /opt/dsh/node/bin/node --check /opt/dsh/bridge/lib/index.mjs 2>&1)
+    if [ -z "$_ck" ]; then ok "容器里的 node 读得了桥接入口（node --check 无输出）"; else no "桥接入口在容器里过不了 node --check" "$_ck"; fi
+fi
+
 echo
 echo "== 7) stop：进程、挂载、dsh.json 全清 =="
 _out=$(DSH_ROOT=$T DSH_RUNTIME=real sh "$SVC" stop 2>&1); _rc=$?
@@ -307,6 +360,10 @@ kill -0 "${PID:-0}" 2>/dev/null && no "进程没死" || ok "进程已退出"
 _n=$(mount 2>/dev/null | grep -c " $ROOTFS/")
 if [ "$_n" -eq 0 ]; then ok "容器挂载已清空"; else no "仍有 $_n 个挂载"; fi
 [ -f "$J" ] && no "dsh.json 没删" || ok "dsh.json 已删"
+if [ -n "$BRIDGE_DIR" ]; then
+    if [ -e "$ROOTFS/usr/local/bin/dsh-bridge" ]; then no "dsh-bridge 符号链接没撤"; else ok "dsh-bridge 符号链接已撤"; fi
+    if [ -e "$ROOTFS/run/dsh-chroot/dsh.json" ]; then no "连接信息没撤"; else ok "连接信息已撤"; fi
+fi
 if [ -n "$SSH_DIR" ]; then
     if [ -n "$SPID" ] && kill -0 "$SPID" 2>/dev/null; then no "sshd 没死"; else ok "sshd 已退出"; fi
     if [ -e "$T/run/sshd.pid" ]; then no "sshd.pid 没删"; else ok "sshd.pid 已删"; fi
@@ -324,6 +381,7 @@ echo "== 8) 真实层没被改写（本脚本只读） =="
 [ "$(fingerprint "$NODE_DIR/.layer")" = "$NODE_FP" ] && ok "node 层 .layer 未变" || no "node 层 .layer 被改写了"
 [ "$(fingerprint "$DSH_DIR/.layer")" = "$DSH_FP" ] && ok "dsh 层 .layer 未变" || no "dsh 层 .layer 被改写了"
 [ -z "$SSH_DIR" ] || { [ "$(fingerprint "$SSH_DIR/.layer")" = "$SSH_FP" ] && ok "ssh 层 .layer 未变" || no "ssh 层 .layer 被改写了"; }
+[ -z "$BRIDGE_DIR" ] || { [ "$(fingerprint "$BRIDGE_DIR/.layer")" = "$BRIDGE_FP" ] && ok "bridge 层 .layer 未变" || no "bridge 层 .layer 被改写了"; }
 
 echo
 printf '结果: %d 通过 / %d 失败\n' "$PASS" "$FAIL"

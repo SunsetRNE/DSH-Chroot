@@ -12,7 +12,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 设计决策 **ADR-001 ~ ADR-033** | ✅ 全部拍板（[docs/decisions.md](./decisions.md)） |
+| 设计决策 **ADR-001 ~ ADR-034** | ✅ 全部拍板（[docs/decisions.md](./decisions.md)） |
 | **模块身份**（id / name / 仓库 / 版本真源） | ✅ 定稿（2026-10-17）：id `Zodiac-Quill-Saga` · name `DSH Chroot` · 仓库 `DSH-Chroot`；版本真源拆三份（2026-10-18 → ADR-025）：`tools/version.env` / `baseline/dsh.env` / `baseline/bake-ledger.json`（命名分工见 [versioning §8](./versioning.md)） |
 | 设备侧证据（root 形态 / 系统版本 / 固件包） | ✅ 齐了（见 §4、[docs/recovery.md](./recovery.md) §9） |
 | **设备 shell 通道** | ✅ **已连接**（2026-10-16，经 root：`uid=0` + SELinux `u:r:ksu:s0`）；只读核查已跑完 → §5 |
@@ -128,7 +128,7 @@ L6 分发     ⑰ 卸载钩子 = uninstall.sh（七处残留面） ✅ ADR-017�
 ```
 
 > ⚠️ 常见误解：以为上面的选项会两两组合出"很多套方案"。**不会** —— 每条轴独立选。
-> **截至 ADR-030，设计层全部拍板，没有待定项**（ADR-001 ~ ADR-033）。
+> **截至 ADR-030，设计层全部拍板，没有待定项**（ADR-001 ~ ADR-034）。
 
 ### 3.1 文件通道这条轴的真实结构（为什么说它不是"二选一"）
 
@@ -231,7 +231,7 @@ DSH-Chroot/                         # 仓库名；模块 id 是 Zodiac-Quill-Sag
 │   ├── baseline.md                 # 基线定义 + libc 依赖审计 + manifest 规范
 │   ├── projects.md                 # 涉及项目清单（用 / 不用 / 备选）
 │   ├── pitfalls.md                 # 反例集：弯路 23 条 + 进阶 10 条（A20 mksh 方言；A21 semver 编码；A22 占位符；A23 install.sh legacy）
-│   ├── decisions.md                # 决策记录 ADR-001 ~ ADR-033
+│   ├── decisions.md                # 决策记录 ADR-001 ~ ADR-034
 │   ├── threat-model.md             # 威胁模型（资产/对手/边界/对账/不设防声明）
 │   ├── recovery.md                 # 刷机前证据与回滚预案（ARB / 增量包 / 抽分区）
 │   ├── versioning.md               # 版本号与 module.prop 规范
@@ -294,3 +294,13 @@ DSH-Chroot/                         # 仓库名；模块 id 是 Zodiac-Quill-Sag
 - 状态在模块域 `/data/local/dsh/ssh`（0700）：`authorized_keys`（0600）、`hostkeys/`（0700，首次启动时在容器里生成 ed25519 + rsa 3072）。
 - `dsh-ctl status` 多一行 `ssh`：`未装` / `running pid … port …` / `stopped`。sshd 起不来只记进 `log/sshd.log`，DSH 不受影响。
 - 127.0.0.1 不是应用之间的边界（设备上任何应用都能连这个端口，挡住它们的只有私钥）；拿到私钥 = 容器里的 root = 宿主上的 root。
+
+## 10. 桥接（2026-12-17，[ADR-034](./decisions.md)，[bridge.md](./bridge.md)）
+
+**可选的第四层 payload `bridge`**：inbox 里放 `bridge-<ver>.tar.gz` + `bridge.json` 再 `dsh-ctl bootstrap` 才会装；没放就什么都不变。
+层里是桥接代码与三个 npm 包（真 `@deepseek-ai/dsh-client-store` + `zustand` + `immer`，版本 + sha512 钉在 `tools/bake.sh`），ro 挂到容器 `/opt/dsh/bridge`。
+
+- 应用经 SSH 调它：`ssh root@127.0.0.1 dsh-bridge`，按行 JSON-RPC（会话列表 / 新建 / 打开 / 发消息 / 取消 / 改名 / 取更早历史 / 关闭；通知有事件流、状态、列表、连接状态）。
+- 桥接不是常驻进程（一条 SSH 连接一个）；壳在 DSH 就绪后把 `{port, token}` 写进容器 `/run/dsh-chroot/dsh.json`（0600），停容器时撤掉。
+- 载体是 DSH 的 web 客户端包（按源码定的：sdk 协议没有会话列表与取消）；接口是我们自己的窄接口，DSH 的内部 API 只在桥接里。
+- 2026-12-17 真机：到 `turn/end` 的全链路验过；模型那一步因设备没配 DeepSeek API Key 报 `MISSING_CREDENTIAL`，助手回复的文本没验到。`tools/bake.sh` 的 bridge 段没在烘焙机跑过。

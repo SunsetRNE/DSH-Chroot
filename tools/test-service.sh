@@ -524,7 +524,7 @@ _nf=$(sha256sum "$T11/base/node/.layer" | cut -d' ' -f1)
 _df=$(sha256sum "$T11/base/dsh-0.2.0-rc.2/.layer" | cut -d' ' -f1)
 _out=$(B11); _rc=$?
 if [ "$_rc" -eq 0 ] && [ "$(_ssh_sha_of)" = "$_sha_c" ] && [ "$(cat "$T11/base/ssh/EXTRA" 2>/dev/null)" = "第三个内容" ] \
-   && printf '%s' "$_out" | grep -q '只装了 ssh 层' \
+   && printf '%s' "$_out" | grep -q '只装了可选层' \
    && [ "$_nf" = "$(sha256sum "$T11/base/node/.layer" | cut -d' ' -f1)" ] \
    && [ "$_df" = "$(sha256sum "$T11/base/dsh-0.2.0-rc.2/.layer" | cut -d' ' -f1)" ]; then
     _ok "inbox 里只有 ssh 层：只装 ssh 层（0），node / dsh 两层没动"
@@ -553,6 +553,111 @@ else
     _no "没就绪 + 只有 ssh 层时不对" "rc=$_rc: $_out"
 fi
 rm -rf "$T11" "$PKG11" "$PKG11B" "$PKG11C" 2>/dev/null || true
+
+echo
+echo "== 6.3) bridge 层也是可选层（ADR-034）：同一套校验链、同一套复用规矩、同样能单独装 =="
+T15=$(mktemp -d /tmp/dsh-bridgeboot.XXXXXX)
+PKG15=$(mktemp -d /tmp/dsh-bridgepkg.XXXXXX)
+PKG15B=$(mktemp -d /tmp/dsh-bridgepkgb.XXXXXX)
+bridge_layer() { # $1=outdir $2=版本 $3=多余文件的内容（用来换一个哈希）
+    _bl=$(mktemp -d)
+    mkdir -p "$_bl/lib" "$_bl/node_modules/@deepseek-ai/dsh-client-store" "$_bl/node_modules/zustand" "$_bl/node_modules/immer"
+    printf '#!/bin/sh\nexit 0\n' >"$_bl/dsh-bridge"; chmod +x "$_bl/dsh-bridge"
+    printf '// stub\n' >"$_bl/lib/index.mjs"
+    for _p in "@deepseek-ai/dsh-client-store" zustand immer; do
+        printf '{"name":"%s"}\n' "$_p" >"$_bl/node_modules/$_p/package.json"
+    done
+    printf '{"schema":1,"layer":"bridge","created_at":1704067200,"version":"%s"}\n' "$2" >"$_bl/bridge.meta.json"
+    [ -n "${3:-}" ] && printf '%s\n' "$3" >"$_bl/EXTRA"
+    (cd "$_bl" && tar -czf "$1/bridge-$2.tar.gz" .)
+    printf '{"schema":1,"layer":"bridge","version":"%s","sha256":"%s"}\n' "$2" "$(sha256sum "$1/bridge-$2.tar.gz" | cut -d' ' -f1)" >"$1/bridge.json"
+    rm -rf "$_bl"
+}
+_bridge_sha_of() { sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p' "$T15/base/bridge/.layer" 2>/dev/null; }
+B15() { DSH_ROOT="$T15" sh "$SVC" bootstrap --offline 2>&1; }
+make_layer node 24.19.0 "$PKG15"; make_layer dsh 0.2.0-rc.2 "$PKG15"
+bridge_layer "$PKG15" 1.0.0 ""; bridge_layer "$PKG15B" 1.0.0 "另一个内容"
+printf '{"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2"}\n' >"$T15/manifest.json"
+for _f in node-24.19.0.tar.gz node.json dsh-0.2.0-rc.2.tar.gz dsh.json; do
+    DSH_ROOT="$T15" sh "$SVC" install "$PKG15/$_f" >/dev/null 2>&1
+done
+# (a) 没有 bridge 层：照常自举成功，明说桥接不可用
+_out=$(B15); _rc=$?
+if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q '桥接不可用' && [ ! -e "$T15/base/bridge" ]; then
+    _ok "inbox 里没有 bridge 层：bootstrap 照样 0，base/bridge 不建"
+else
+    _no "没有 bridge 层时自举不对" "rc=$_rc: $_out"
+fi
+# (b) 投递 bridge 层（tarball + 旁挂清单）：装上，.layer 记版本与 sha256
+DSH_ROOT="$T15" sh "$SVC" install "$PKG15/bridge-1.0.0.tar.gz" >/dev/null 2>&1; _irc=$?
+DSH_ROOT="$T15" sh "$SVC" install "$PKG15/bridge.json" >/dev/null 2>&1
+_sha_a=$(sha256sum "$PKG15/bridge-1.0.0.tar.gz" | cut -d' ' -f1)
+_out=$(B15); _rc=$?
+if [ "$_irc" -eq 0 ] && [ "$_rc" -eq 0 ] && [ -x "$T15/base/bridge/dsh-bridge" ] && [ "$(_bridge_sha_of)" = "$_sha_a" ] \
+   && [ "$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$T15/base/bridge/.layer")" = "1.0.0" ] \
+   && printf '%s' "$_out" | grep -q 'bridge=1.0.0'; then
+    _ok "投递 bridge 层后：装进 base/bridge，.layer 记版本与 sha256"
+else
+    _no "bridge 层没装上" "rc=$_rc: $_out"
+fi
+# (c) 再自举：inbox 与已装一致 → already-ready（10）
+_out=$(B15); _rc=$?
+if [ "$_rc" -eq 10 ]; then _ok "再自举：already-ready（10）"; else _no "再自举不是 10" "rc=$_rc: $_out"; fi
+# (d) 同版本、不同哈希 → 重装
+DSH_ROOT="$T15" sh "$SVC" install "$PKG15B/bridge-1.0.0.tar.gz" >/dev/null 2>&1
+DSH_ROOT="$T15" sh "$SVC" install "$PKG15B/bridge.json" >/dev/null 2>&1
+_sha_b=$(sha256sum "$PKG15B/bridge-1.0.0.tar.gz" | cut -d' ' -f1)
+_out=$(B15); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$_sha_b" != "$_sha_a" ] && [ "$(_bridge_sha_of)" = "$_sha_b" ] && [ -f "$T15/base/bridge/EXTRA" ]; then
+    _ok "同版本、不同哈希：重装（.layer 换成新哈希，层里是新内容）"
+else
+    _no "同版本不同哈希没重装" "rc=$_rc a=$_sha_a b=$_sha_b: $_out"
+fi
+# (e) 旁挂清单的 sha256 对不上 → 30，已装层没动（tarball 得先换成没装过的那份）
+DSH_ROOT="$T15" sh "$SVC" install "$PKG15/bridge-1.0.0.tar.gz" >/dev/null 2>&1
+sed 's/"sha256":"[0-9a-f]*"/"sha256":"0000"/' "$PKG15/bridge.json" >"$T15/inbox/bridge.json"
+_out=$(B15); _rc=$?
+if [ "$_rc" -eq 30 ] && printf '%s' "$_out" | grep -q 'bridge 层校验失败' && [ "$(_bridge_sha_of)" = "$_sha_b" ]; then
+    _ok "bridge 旁挂清单的 sha256 对不上 → 30，已装层没动"
+else
+    _no "bridge 旁挂清单对不上却没拒" "rc=$_rc: $_out"
+fi
+DSH_ROOT="$T15" sh "$SVC" install "$PKG15/bridge.json" >/dev/null 2>&1
+# (e2) 旁挂清单修好后再自举：装回 A，状态回到 ready（「只有 bridge 层」那条路要从 ready 出发；
+# 上一条 30 已经把 bootstrap.json 写成 failed —— 那是主路径该有的样子）
+_out=$(B15); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$(_bridge_sha_of)" = "$_sha_a" ]; then
+    _ok "旁挂清单修好后再自举：装回原来的 bridge 层（0）"
+else
+    _no "旁挂清单修好后没装回来" "rc=$_rc: $_out"
+fi
+# (f) 只有 bridge 层（node / dsh 的 tarball 装完就删）：只装 bridge 层，本体不动；再自举 10
+# inbox 里放的是另一份 bridge（哈希不同），否则与已装的一致、直接 already-ready
+DSH_ROOT="$T15" sh "$SVC" install "$PKG15B/bridge-1.0.0.tar.gz" >/dev/null 2>&1
+DSH_ROOT="$T15" sh "$SVC" install "$PKG15B/bridge.json" >/dev/null 2>&1
+rm -f "$T15/inbox"/node-*.tar.gz "$T15/inbox"/dsh-*.tar.gz
+_nf=$(sha256sum "$T15/base/node/.layer" | cut -d' ' -f1)
+_df=$(sha256sum "$T15/base/dsh-0.2.0-rc.2/.layer" | cut -d' ' -f1)
+_out=$(B15); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$(_bridge_sha_of)" = "$_sha_b" ] && [ -f "$T15/base/bridge/EXTRA" ] \
+   && printf '%s' "$_out" | grep -q '只装了可选层' && printf '%s' "$_out" | grep -q 'bridge=1.0.0' \
+   && [ "$_nf" = "$(sha256sum "$T15/base/node/.layer" | cut -d' ' -f1)" ] \
+   && [ "$_df" = "$(sha256sum "$T15/base/dsh-0.2.0-rc.2/.layer" | cut -d' ' -f1)" ]; then
+    _ok "inbox 里只有 bridge 层：只装 bridge 层（0），node / dsh 两层没动"
+else
+    _no "inbox 里只有 bridge 层时不对" "rc=$_rc: $_out"
+fi
+_out=$(B15); _rc=$?
+if [ "$_rc" -eq 10 ]; then _ok "只有 bridge 层且已一致：already-ready（10）"; else _no "只有 bridge 层且已一致时不是 10" "rc=$_rc: $_out"; fi
+# (g) 装完把 tarball 拿走（省空间）：已装 bridge 层保留
+rm -f "$T15/inbox/bridge-1.0.0.tar.gz"
+_out=$(B15); _rc=$?
+if [ "$_rc" -eq 10 ] && [ -x "$T15/base/bridge/dsh-bridge" ]; then
+    _ok "inbox 里没有 bridge tarball：已装层保留，仍是 already-ready"
+else
+    _no "inbox 没有 bridge tarball 时不对" "rc=$_rc: $_out"
+fi
+rm -rf "$T15" "$PKG15" "$PKG15B" 2>/dev/null || true
 
 echo
 echo "== 6.5) 幂等靠对账，不靠「一旦 ready 就永远回 10」"
@@ -1060,6 +1165,7 @@ sed -n '/^rt_prepare_dirs()/,/^}/p' "$SVC" >"$T7/dirs.sh"
     RT_ROOT=/opt/dsh; RT_NODE=$RT_ROOT/node; RT_DSH=$RT_ROOT/current; RT_HOME_IN=/root/.dsh
     RT_WS_IN=/home/workspace; RT_WS_PATCH=/etc/dsh-chroot/workspace.patch.yml
     ssh_ok() { return 1; }
+    bridge_ok() { return 1; }
     . "$T7/dirs.sh"
     rt_prepare_dirs "$T7/rootfs"
 ) >/dev/null 2>&1
@@ -1095,8 +1201,9 @@ sed -n '/^rt_prepare_dirs()/,/^}/p;/^rt_workspace_patch()/,/^}/p;/^rt_foreign_mo
     DSH_ROOT="$T8/root"; DSH_HOME_HOST="$T8/root/data/.dsh"; DSH_WS_HOST="$T8/root/workspace"
     RT_ROOT=/opt/dsh; RT_NODE=$RT_ROOT/node; RT_DSH=$RT_ROOT/current; RT_HOME_IN=/root/.dsh
     RT_WS_IN=/home/workspace; RT_WS_PATCH=/etc/dsh-chroot/workspace.patch.yml
-    RT_SSH=$RT_ROOT/ssh; RT_SSH_STATE_IN=/root/.ssh
+    RT_SSH=$RT_ROOT/ssh; RT_SSH_STATE_IN=/root/.ssh; RT_BRIDGE=$RT_ROOT/bridge
     ssh_ok() { return 1; }
+    bridge_ok() { return 1; }
     . "$T8/ws.sh"
 
     # (a) rootfs 里没有 /home：壳建出来的 /home 钉 755，挂载点 700，宿主 workspace 700
@@ -1363,14 +1470,17 @@ sed -n '/^rt_prepare_dirs()/,/^}/p;/^rt_runtime_opts()/,/^}/p;/^json_field()/,/^
     SSH_STATE_DIR="$T13/root/ssh"
     RT_ROOT=/opt/dsh; RT_NODE=$RT_ROOT/node; RT_DSH=$RT_ROOT/current; RT_HOME_IN=/root/.dsh
     RT_WS_IN=/home/workspace; RT_SSH=$RT_ROOT/ssh; RT_SSH_STATE_IN=/root/.ssh
+    RT_BRIDGE=$RT_ROOT/bridge; RT_DSN_DIR=/run/dsh-chroot
     . "$T13/wire.sh"
-    # (a) 没装 ssh 层：什么都不建
+    # (a) 没装 ssh / bridge 层：什么都不建
     ssh_ok() { return 1; }
+    bridge_ok() { return 1; }
     rt_prepare_dirs "$T13/rf-none"
-    if [ ! -e "$T13/root/ssh" ] && [ ! -e "$T13/rf-none$RT_SSH" ] && [ ! -e "$T13/rf-none$RT_SSH_STATE_IN" ]; then
-        _ok "没装 ssh 层：模块域的 ssh 状态与两个挂载点都不建"
+    if [ ! -e "$T13/root/ssh" ] && [ ! -e "$T13/rf-none$RT_SSH" ] && [ ! -e "$T13/rf-none$RT_SSH_STATE_IN" ] \
+       && [ ! -e "$T13/rf-none$RT_BRIDGE" ] && [ ! -e "$T13/rf-none$RT_DSN_DIR" ]; then
+        _ok "没装 ssh / bridge 层：模块域的 ssh 状态、两个挂载点、桥接挂载点与连接信息目录都不建"
     else
-        _no "没装 ssh 层却建了东西" "$(find "$T13/root/ssh" "$T13/rf-none" 2>/dev/null | tr '\n' ' ')"
+        _no "没装可选层却建了东西" "$(find "$T13/root/ssh" "$T13/rf-none" 2>/dev/null | tr '\n' ' ')"
     fi
     # (b) 装了：状态 700 / hostkeys 700 / 层挂载点 755 / /root/.ssh 700
     ssh_ok() { return 0; }
@@ -1386,6 +1496,21 @@ sed -n '/^rt_prepare_dirs()/,/^}/p;/^rt_runtime_opts()/,/^}/p;/^json_field()/,/^
     else
         _no "ssh 目录权限" "不对:$_bad"
     fi
+    # (b2) 装了 bridge 层：层挂载点 755，放连接信息的目录 700（token 只给 root 读）
+    bridge_ok() { return 0; }
+    rt_prepare_dirs "$T13/rf-bridge"
+    _bad=""
+    for _p in rf-bridge/opt/dsh/bridge:755 rf-bridge/run/dsh-chroot:700; do
+        _want=${_p##*:}
+        _got=$(_mode_of "$T13/${_p%%:*}")
+        [ "$_got" = "$_want" ] || _bad="$_bad ${_p%%:*}=$_got(要 $_want)"
+    done
+    if [ -z "$_bad" ]; then
+        _ok "装了 bridge 层：层挂载点 755，/run/dsh-chroot 700"
+    else
+        _no "bridge 目录权限" "不对:$_bad"
+    fi
+    bridge_ok() { return 1; }
     # (c) 端口：manifest 的 runtime.ssh_port；0 / 越界 / 乱写都退回 22
     MANIFEST_FILE="$T13/m1.json"; printf '{"runtime":{"port":0,"ssh_port":22022}}\n' >"$MANIFEST_FILE"
     rt_runtime_opts; _p1=$RT_SSH_PORT
@@ -1444,6 +1569,24 @@ if grep -q 'ssh-\*.tar.gz)  _kind=ssh' "$SVC" && grep -q "printf 'ssh       : " 
     _ok "install 收 ssh-*.tar.gz、status 报 ssh、ssh 动词分发到 do_ssh"
 else
     _no "ssh 的动词没接上" "$(grep -n 'ssh-\*.tar.gz\|do_ssh\|ssh       :' "$SVC" | tr '\n' ' ')"
+fi
+# bridge（ADR-034）的接线：层 ro 挂、PATH 里的符号链接、连接信息 0600、停容器时撤、status 一行
+_bup=$(sed -n '/^rt_mounts_up()/,/^}/p' "$SVC")
+_bdown=$(sed -n '/^rt_mounts_down()/,/^}/p' "$SVC")
+_dsn=$(sed -n '/^rt_dsn_up()/,/^}/p' "$SVC")
+_start=$(sed -n '/^rt_real_start()/,/^}/p' "$SVC")
+if printf '%s' "$_bup" | grep -q 'rt_bind "\$BRIDGE_DIR" "\$_r\$RT_BRIDGE" ro' \
+   && printf '%s' "$_bup" | grep -q 'ln -sfn "\$RT_BRIDGE/dsh-bridge" "\$_r\$RT_BRIDGE_LINK"' \
+   && printf '%s' "$_bdown" | grep -q 'rt_bridge_down "\$_r"' \
+   && printf '%s' "$_bdown" | grep -q '"\$_r\$RT_BRIDGE"' \
+   && printf '%s' "$_dsn" | grep -q 'umask 077' \
+   && printf '%s' "$_dsn" | grep -q 'chmod 700 "\$_dr\$RT_DSN_DIR"' \
+   && printf '%s' "$_start" | grep -q 'rt_dsn_up "\$_r" "\$_port" "\$_token"' \
+   && grep -q "printf 'bridge    : " "$SVC" \
+   && grep -q 'bridge-\*.tar.gz) _kind=bridge' "$SVC"; then
+    _ok "bridge 接线：层 ro 挂到 /opt/dsh/bridge、/usr/local/bin/dsh-bridge 符号链接、连接信息 0600（目录 700）、停时撤、status 一行、install 收 bridge-*.tar.gz"
+else
+    _no "bridge 的接线不对" "$(grep -n 'RT_BRIDGE\|rt_dsn_up\|rt_bridge_down\|bridge    :' "$SVC" | tr '\n' ' ')"
 fi
 rm -rf "$T13" 2>/dev/null || true
 
