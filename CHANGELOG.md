@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.3.3.3（未发布）
+
+- **web 端目录选择器里能直接看到工作区** —— DSH 的「选择工作区目录」从宿主账户的家目录列起，容器里是 `/root`：只有隐藏项（`.dsh`、`.ssh`），隐藏项默认不显示，列表看起来是空的，工作区 `/home/workspace` 又不在它下面（真机 2026-12-18）。后端本身正常（`directoryPicker/list` 对 `/home/workspace` 返回 OK）。现在起容器时在容器家目录建一条 `/root/workspace → /home/workspace` 符号链接，停容器时撤掉（只删自己建的那条；同名的真目录、指向别处的链接都不动）。契约测试新增 11o，`verify-runtime.sh` 多两条断言（26 → 28）。
+
 ## v1.3.2.3（未发布）
 
 - **桥接：快照没变就不重复发通知** —— DSH 的会话列表 store 在内容没变时也会通知订阅者，桥接原样转发：真机端到端一条 prompt 收了 31 条 `session/list`，只有 6 种不同的内容（去掉 `updatedAt`）。现在 `session/list` 与 `session/status` 都按序列化后的内容去重，变了才发；`session/event` 带 revision，不动。桥接层版本 1.0.0 → 1.0.1（`serverInfo.version` 同步）。新单元测试 `tools/test-bridge.mjs` 覆盖这条（修之前红）。

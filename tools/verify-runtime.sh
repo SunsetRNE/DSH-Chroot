@@ -224,6 +224,12 @@ _cwd=$(in_root "readlink /proc/${PID:-0}/cwd" 2>/dev/null)
 if [ "$_cwd" = "/home/workspace" ]; then ok "dsh 的 cwd 是 /home/workspace"; else no "dsh 的 cwd 不对" "cwd=${_cwd:-读不到}"; fi
 _um=$(in_root "grep '^Umask:' /proc/${PID:-0}/status" 2>/dev/null | awk '{print $2}')
 if [ "$_um" = "0022" ]; then ok "dsh 进程的 umask 是 0022"; else no "dsh 进程的 umask 不对" "Umask=${_um:-读不到}"; fi
+# 家目录里的入口链接（ADR-031 补记）：web 端目录选择器从 /root 列起，靠它看到工作区
+if [ "$(readlink "$ROOTFS/root/workspace" 2>/dev/null)" = "/home/workspace" ]; then
+    ok "家目录入口：/root/workspace → /home/workspace"
+else
+    no "家目录入口链接没建出来" "$(ls -ld "$ROOTFS/root/workspace" 2>&1)"
+fi
 if grep -q 'documentsDirectory: /home/workspace/Documents' "$ROOTFS/etc/dsh-chroot/workspace.patch.yml" 2>/dev/null; then
     ok "overlay 写着 documentsDirectory: /home/workspace/Documents"
 else
@@ -360,6 +366,11 @@ kill -0 "${PID:-0}" 2>/dev/null && no "进程没死" || ok "进程已退出"
 _n=$(mount 2>/dev/null | grep -c " $ROOTFS/")
 if [ "$_n" -eq 0 ]; then ok "容器挂载已清空"; else no "仍有 $_n 个挂载"; fi
 [ -f "$J" ] && no "dsh.json 没删" || ok "dsh.json 已删"
+if [ -L "$ROOTFS/root/workspace" ] && [ "$(readlink "$ROOTFS/root/workspace" 2>/dev/null)" = "/home/workspace" ]; then
+    no "家目录入口链接没撤"
+else
+    ok "家目录入口链接已撤（或本来就不是壳建的）"
+fi
 if [ -n "$BRIDGE_DIR" ]; then
     if [ -e "$ROOTFS/usr/local/bin/dsh-bridge" ]; then no "dsh-bridge 符号链接没撤"; else ok "dsh-bridge 符号链接已撤"; fi
     if [ -e "$ROOTFS/run/dsh-chroot/dsh.json" ]; then no "连接信息没撤"; else ok "连接信息已撤"; fi

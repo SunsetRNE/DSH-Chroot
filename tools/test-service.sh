@@ -1666,6 +1666,102 @@ fi
 rm -rf "$T14" 2>/dev/null || true
 
 echo
+echo "== 11o) 工作区在 web 端目录选择器里的入口：家目录里一条指向挂载点的符号链接，起容器建、停容器撤 =="
+# 2026-12-18 真机：选择器从 /root 列起，里面只有隐藏项（.dsh、.ssh），列表是空的，工作区又不在它下面。
+# 链接跟着 rt_mounts_up / rt_mounts_down 走；这里把两个函数的原文抽出来单跑（与 service.sh 里是同一段文本）。
+T16=$(mktemp -d /tmp/dsh-wslink.XXXXXX)
+sed -n '/^rt_workspace_link_up()/,/^}/p;/^rt_workspace_link_down()/,/^}/p' "$SVC" >"$T16/wslink.sh"
+(
+    RT_WS_IN=/home/workspace; RT_WS_LINK=/root/workspace
+    log() { printf 'log: %s\n' "$*"; }
+    . "$T16/wslink.sh"
+    mkdir -p "$T16/rf/root"
+
+    # (a) 起：建出链接，指向挂载点；再起一次不变
+    rt_workspace_link_up "$T16/rf"
+    if [ -L "$T16/rf/root/workspace" ] && [ "$(readlink "$T16/rf/root/workspace")" = "/home/workspace" ]; then
+        _ok "起容器：/root/workspace → /home/workspace"
+    else
+        _no "没建出链接" "$(ls -ld "$T16/rf/root/workspace" 2>&1)"
+    fi
+    rt_workspace_link_up "$T16/rf"
+    if [ -L "$T16/rf/root/workspace" ] && [ "$(readlink "$T16/rf/root/workspace")" = "/home/workspace" ]; then
+        _ok "再起一次：还是那条链接（幂等）"
+    else
+        _no "重复起容器把链接弄坏了" "$(ls -ld "$T16/rf/root/workspace" 2>&1)"
+    fi
+
+    # (b) 停：撤掉自己建的那条；没有链接时停容器不报错
+    rt_workspace_link_down "$T16/rf"
+    if [ ! -e "$T16/rf/root/workspace" ] && [ ! -L "$T16/rf/root/workspace" ]; then
+        _ok "停容器：链接撤掉"
+    else
+        _no "停容器后链接还在" "$(ls -ld "$T16/rf/root/workspace" 2>&1)"
+    fi
+    if rt_workspace_link_down "$T16/rf"; then
+        _ok "没有链接时停容器照样返回 0（幂等）"
+    else
+        _no "没有链接时停容器报错"
+    fi
+
+    # (c) 同名的是真目录：起、停都不动它
+    mkdir -p "$T16/rf/root/workspace"
+    rt_workspace_link_up "$T16/rf"
+    if [ -d "$T16/rf/root/workspace" ] && [ ! -L "$T16/rf/root/workspace" ]; then
+        _ok "同名的是真目录：起容器不动它"
+    else
+        _no "把真目录换掉了" "$(ls -ld "$T16/rf/root/workspace" 2>&1)"
+    fi
+    rt_workspace_link_down "$T16/rf"
+    if [ -d "$T16/rf/root/workspace" ] && [ ! -L "$T16/rf/root/workspace" ]; then
+        _ok "停容器也不删真目录"
+    else
+        _no "停容器删了真目录" "$(ls -ld "$T16/rf/root/workspace" 2>&1)"
+    fi
+    rmdir "$T16/rf/root/workspace"
+
+    # (d) 同名的是指向别处的链接：起、停都不动它
+    ln -s /somewhere/else "$T16/rf/root/workspace"
+    rt_workspace_link_up "$T16/rf"
+    if [ "$(readlink "$T16/rf/root/workspace" 2>/dev/null)" = "/somewhere/else" ]; then
+        _ok "同名的是指向别处的链接：起容器不动它"
+    else
+        _no "覆盖了别人的链接" "$(readlink "$T16/rf/root/workspace" 2>&1)"
+    fi
+    rt_workspace_link_down "$T16/rf"
+    if [ -L "$T16/rf/root/workspace" ]; then
+        _ok "停容器也不删别人的链接"
+    else
+        _no "停容器删了别人的链接"
+    fi
+    rm -f "$T16/rf/root/workspace"
+
+    # (e) rootfs 是空串：什么都不做
+    if rt_workspace_link_up "" && rt_workspace_link_down ""; then
+        _ok "rootfs 为空时不做事"
+    else
+        _no "rootfs 为空时报错"
+    fi
+) >"$T16/out" 2>&1
+while IFS= read -r _l; do
+    case $_l in
+        "  ok   "*) PASS=$((PASS + 1)) ;;
+        "  FAIL "*) FAIL=$((FAIL + 1)) ;;
+    esac
+    printf '%s\n' "$_l"
+done <"$T16/out"
+# 接线（静态检查）：起挂上时建、停卸掉时撤
+_up=$(sed -n '/^rt_mounts_up()/,/^}/p' "$SVC")
+_down=$(sed -n '/^rt_mounts_down()/,/^}/p' "$SVC")
+if printf '%s' "$_up" | grep -q 'rt_workspace_link_up "\$_r"' \
+   && printf '%s' "$_down" | grep -q 'rt_workspace_link_down "\$_r"'; then
+    _ok "rt_mounts_up 建链接、rt_mounts_down 撤链接"
+else
+    _no "工作区入口链接没接上" "$(printf '%s' "$_up$_down" | grep -n 'workspace_link' | tr '\n' ' ')"
+fi
+rm -rf "$T16" 2>/dev/null || true
+
+echo
 echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="
 # 按 customize.sh 的结果把壳落到 DSH_ROOT，再原样跑模块的开机钩子
 T2=$(mktemp -d /tmp/dsh-boot.XXXXXX)

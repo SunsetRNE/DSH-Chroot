@@ -388,6 +388,9 @@ DSH_HOME_HOST="$DSH_ROOT/data/.dsh"
 # 工作环境崩了不动本体。容器里 bind 到 /home/workspace，dsh 以它为运行目录启动。
 DSH_WS_HOST="$DSH_ROOT/workspace"
 RT_WS_IN=/home/workspace
+# web 端「选择工作区目录」从宿主账户的家目录列起（容器里是 /root，只有隐藏项），工作区不在它下面：
+# 在家目录留一条指向挂载点的符号链接作入口（起容器建、停容器撤，见 rt_workspace_link_up）。
+RT_WS_LINK=/root/workspace
 # 容器里给 dsh 的 --patch overlay：把默认工作区指到工作区挂载点下（见 rt_workspace_patch）。
 RT_WS_PATCH=/etc/dsh-chroot/workspace.patch.yml
 # 容器里给 dsh 的第二个 --patch overlay：会话日志上传默认钉成关（隐私，ADR-032；见 rt_session_log_patch）。
@@ -490,6 +493,7 @@ rt_mounts_down() {
     [ -n "$_r" ] || return 0
     rt_sshd_stop                      # 先停 sshd，再卸它的 /root/.ssh 与 /opt/dsh/ssh
     rt_bridge_down "$_r"              # 撤 dsh-bridge 符号链接与容器里的连接信息
+    rt_workspace_link_down "$_r"      # 撤家目录里的工作区入口链接（只删自己建的那条）
     rt_resolv_down
     for _m in "$_r$RT_SSH_STATE_IN" "$_r$RT_SSH" "$_r$RT_BRIDGE" "$_r$RT_WS_IN" "$_r$RT_HOME_IN" "$_r$RT_DSH" "$_r$RT_NODE" "$_r/dev/pts" "$_r/dev" "$_r/proc"; do
         umount -l "$_m" 2>/dev/null || true
@@ -556,6 +560,7 @@ rt_mounts_up() { # $1=rootfs
     rt_bind "$(dsh_dir_of "$_layer")" "$_r$RT_DSH" ro || return 1
     rt_bind "$DSH_HOME_HOST" "$_r$RT_HOME_IN" rw || return 1
     rt_bind "$DSH_WS_HOST" "$_r$RT_WS_IN" rw || return 1
+    rt_workspace_link_up "$_r"        # 家目录里的入口链接（ADR-031 补记）
     if ssh_ok; then
         rt_bind "$SSH_DIR" "$_r$RT_SSH" ro || return 1
         rt_bind "$SSH_STATE_DIR" "$_r$RT_SSH_STATE_IN" rw || return 1
@@ -707,6 +712,37 @@ rt_workspace_patch() { # $1=rootfs
     _wp_tmp="$_wp_file.tmp.$$"
     ( umask 022; printf '%s\n' "$_wp_body" >"$_wp_tmp" ) 2>/dev/null || { rm -f "$_wp_tmp" 2>/dev/null; return 1; }
     mv "$_wp_tmp" "$_wp_file" 2>/dev/null || { rm -f "$_wp_tmp" 2>/dev/null; return 1; }
+    return 0
+}
+
+# 工作区在 web 端目录选择器里的入口（ADR-031 补记）。DSH 的目录选择器默认列宿主账户的家目录，
+# 容器里是 /root：里面只有隐藏项（.dsh、.ssh），隐藏项默认不显示，列表看起来是空的，工作区又不在
+# 它下面（真机 2026-12-18：后端 directoryPicker/list 对 /home/workspace 正常，只是从家目录点不到）。
+# 起容器时在家目录建一条指向挂载点的符号链接，停容器时撤掉 —— 只删自己建的那条；同名的真目录、
+# 指向别处的链接都不动。
+rt_workspace_link_up() { # $1=rootfs
+    _wl=$1
+    [ -n "$_wl" ] || return 0
+    _wlp="$_wl$RT_WS_LINK"
+    if [ -L "$_wlp" ]; then
+        [ "$(readlink "$_wlp" 2>/dev/null)" = "$RT_WS_IN" ] && return 0
+        log "runtime: $_wlp 已是指向别处的符号链接 —— 不动它"
+        return 0
+    fi
+    if [ -e "$_wlp" ]; then
+        log "runtime: $_wlp 已存在且不是符号链接 —— 不动它"
+        return 0
+    fi
+    ln -sfn "$RT_WS_IN" "$_wlp" 2>/dev/null || log "runtime: 建不了 $_wlp（web 端得用铅笔改路径）"
+    return 0
+}
+
+rt_workspace_link_down() { # $1=rootfs
+    _wl=$1
+    [ -n "$_wl" ] || return 0
+    if [ -L "$_wl$RT_WS_LINK" ] && [ "$(readlink "$_wl$RT_WS_LINK" 2>/dev/null)" = "$RT_WS_IN" ]; then
+        rm -f "$_wl$RT_WS_LINK" 2>/dev/null || true
+    fi
     return 0
 }
 

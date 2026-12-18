@@ -1703,6 +1703,14 @@ DSH 以运行命令时所在的目录作为默认 workspace 根。启动命令�
 - 上游给 `documentsDirectory` 之外的配置方式，或 `workspace-controller` 改名 → 决定 C 重写；
 - 要让用户能改默认工作区位置 → overlay 改成「没有才写」（现在是无条件重写）。
 
+### 补记（2026-12-18）：web 端目录选择器里的入口
+
+DSH 的「选择工作区目录」从宿主账户的家目录列起（容器里是 `/root`）：里面只有隐藏项（`.dsh`、`.ssh`），隐藏项默认不显示，列表看起来是空的，而工作区 `/home/workspace` 不在家目录下面 —— 真机上看着就像「web 端访问不了工作区」。后端本身正常（`directoryPicker/list` 对 `/home/workspace` 返回 OK）。
+
+决定：起容器时在容器家目录建一条 `/root/workspace → /home/workspace` 符号链接，停容器时撤掉（只删自己建的那条；同名的真目录、指向别处的链接都不动）。选择器跟随指向目录的符号链接，家目录里就能看到「workspace」。
+
+另：DSH 的默认工作区只在「首次使用」（Workspace 注册表为空、且没有任何 Session）时自动创建；已有会话的设备上 `workspace/initializeDefault` 返回 `undefined`，新会话由用户在选择器里选目录 —— 所以入口比「默认工作区」更要紧。
+
 ### 相关
 
 ADR-029（挂载表、退出码 60）· ADR-009（只读版本层）· ADR-021/022（token 不进日志）。
