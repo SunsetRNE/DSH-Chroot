@@ -122,6 +122,15 @@ else
     _no "active 指针" "实得: $(cat "$T/active" 2>/dev/null || echo 无)"
 fi
 run_has "bootstrap 第二次 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
+# 回归：注释行丢了 # 就变成一条找不到的命令（真机 2026-12-18：mksh 报「相同: inaccessible or not found」，
+# 开机自举每次都打一行噪声，测试却只看 rc 与关键字、照样全绿）。壳的输出必须干净。
+_stray() { printf '%s' "$1" | grep -E 'not found|inaccessible'; }
+_out=$(sh "$SVC" bootstrap --offline 2>&1); _rc=$?
+if [ "$_rc" -eq 10 ] && [ -z "$(_stray "$_out")" ]; then
+    _ok "已就绪时再自举：输出里没有「找不到命令」"
+else
+    _no "自举输出里有「找不到命令」" "rc=$_rc；$_out"
+fi
 
 echo
 echo "== 2.1) install：只看文件名；先拷后轮换，拷失败 inbox 不动（审计 #18） =="
@@ -357,6 +366,11 @@ if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q '复用'; then
     _ok "Node 层被复用（两层的收益）"
 else
     _no "Node 层复用" "rc=$_rc；$_out"
+fi
+if [ -z "$(_stray "$_out")" ]; then
+    _ok "重新自举（inbox 与已装层不同）：输出里没有「找不到命令」"
+else
+    _no "重新自举输出里有「找不到命令」" "$_out"
 fi
 if [ "$(cat "$T/base/node/.layer" 2>/dev/null)" = "$_node_layer" ]; then
     _ok "Node 层的 .layer 一个字节都没被改写（复用不重写）"

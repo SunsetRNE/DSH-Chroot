@@ -1416,7 +1416,8 @@ do_bootstrap() {
         mark "BOOTSTRAP payload-missing"; return 30
     fi
 
-相同 = 真的就绪（幂等，回 10）；不同 = 有新层要换。
+    # 走到这里说明 inbox 里 node / dsh 两层的 tarball 都在：拿它们的 sha256 与已装层对账。
+    # 相同 = 真的就绪（幂等，回 10）；不同 = 有新层要换。
     # 旧实现只看 bootstrap.json 的 state，一旦 ready 就永远回 10 —— install 新层后再 bootstrap
     # 永远是 no-op，升级路径不通（测试里靠手动删 bootstrap.json 绕过）。
     _node_sha=$(sha256sum "$_node_tar" 2>/dev/null | cut -d' ' -f1)
@@ -1469,7 +1470,8 @@ do_bootstrap() {
         _bridge_ver=$_opt_ver
     fi
 
-带真值就必须对得上；
+    # manifest.layers 里 base/node 与 base/dsh-<ver> 的哈希是发布时钉死的真值，
+    # 带真值就必须对得上；
     # REPLACE_ME（开发包）或压根没有这一项时跳过并明说 —— 发布模式的生成器不会让 REPLACE_ME 出模块包。
     if [ -n "$MANIFEST_FILE" ] && [ "$(json_bool "$MANIFEST_FILE" verify_layer_hashes)" != "false" ]; then
         _mnode=$(json_field "$MANIFEST_FILE" "base/node")

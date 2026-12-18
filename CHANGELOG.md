@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.3.1.3（未发布）
+
+- **`service.sh` 里两行注释丢了 `#`，每次自举都多一句「找不到命令」** —— 审计修复（`132783b` / `67b6e1e`）留下的两行注释续行没有 `#` 前缀：`相同 = 真的就绪…` 与 `带真值就必须对得上；` 被 shell 当成命令执行（真机 mksh 报 `service.sh[1889]: 相同: inaccessible or not found`）。开机钩子每次自举、每次手动 `dsh-ctl bootstrap` 都会打出这行噪声；功能不受影响（`set -u` 不因找不到命令中止），但壳的输出从此不干净。补回注释，契约测试新增两条断言（187 → 189）：自举（已就绪 / 重新自举）的输出里不许出现 `not found` / `inaccessible` —— 修之前这两条在 dash 与 mksh 上都红。
+
 ## v1.3.0.3（未发布）
 
 - **桥接：容器里的 Node 进程，经 SSH 的 stdio 把 DSH 的 web 客户端包对外** —— 新的可选层 `bridge`（桥接代码 + 真 `@deepseek-ai/dsh-client-store` / `zustand` / `immer`，版本 + sha512 钉在 `tools/bake.sh`；DSH 层不动）。应用 `ssh root@127.0.0.1 dsh-bridge` 后按行 JSON-RPC：会话列表 / 新建 / 打开 / 发消息 / 取消 / 改名 / 更早历史 / 关闭，通知有事件流、状态、列表、连接状态。桥接不是常驻进程；壳在 DSH 就绪后把 `{port, token}` 写进容器 `/run/dsh-chroot/dsh.json`（0600），停容器时撤掉。载体按源码定为 web 客户端包（sdk 协议没有会话列表与取消）。可选层机制从「只有 ssh」扩成「ssh + bridge」。契约测试新增 6.3 与 11m 的 bridge 部分，`tools/verify-runtime.sh` 多一个可选的第 5 个参数。真机验到 `turn/end`；模型那一步因设备没配 DeepSeek API Key 报 `MISSING_CREDENTIAL`，助手回复的文本没验到。`tools/bake.sh` 的 bridge 段没在烘焙机跑过。见 [ADR-034](docs/decisions.md)、[docs/bridge.md](docs/bridge.md)、[guide §10](docs/guide.md)。
