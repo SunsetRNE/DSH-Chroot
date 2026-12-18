@@ -103,3 +103,8 @@ jobs:
       # payload 打包器：确定性 + 校验 + 篡改检测
       - name: payload 构建器自测
         run: python3 tools/build-payload.py --selftest
+
+      # 桥接层（ADR-034）：最小 WebSocket 客户端、浏览器包装载器垫片、按行 JSON-RPC 分派与重连。
+      # 桩包与假 dsh-client 都在临时目录里现造，不装真包、不联网、不起容器
+      - name: 桥接单元测试
+        run: node --test tools/test-bridge.mjs
