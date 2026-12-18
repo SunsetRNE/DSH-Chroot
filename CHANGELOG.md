@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.3.2.3（未发布）
+
+- **桥接：快照没变就不重复发通知** —— DSH 的会话列表 store 在内容没变时也会通知订阅者，桥接原样转发：真机端到端一条 prompt 收了 31 条 `session/list`，只有 6 种不同的内容（去掉 `updatedAt`）。现在 `session/list` 与 `session/status` 都按序列化后的内容去重，变了才发；`session/event` 带 revision，不动。桥接层版本 1.0.0 → 1.0.1（`serverInfo.version` 同步）。新单元测试 `tools/test-bridge.mjs` 覆盖这条（修之前红）。
+
 ## v1.3.1.3（未发布）
 
 - **`service.sh` 里两行注释丢了 `#`，每次自举都多一句「找不到命令」** —— 审计修复（`132783b` / `67b6e1e`）留下的两行注释续行没有 `#` 前缀：`相同 = 真的就绪…` 与 `带真值就必须对得上；` 被 shell 当成命令执行（真机 mksh 报 `service.sh[1889]: 相同: inaccessible or not found`）。开机钩子每次自举、每次手动 `dsh-ctl bootstrap` 都会打出这行噪声；功能不受影响（`set -u` 不因找不到命令中止），但壳的输出从此不干净。补回注释，契约测试新增两条断言（187 → 189）：自举（已就绪 / 重新自举）的输出里不许出现 `not found` / `inaccessible` —— 修之前这两条在 dash 与 mksh 上都红。

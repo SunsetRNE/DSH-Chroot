@@ -9,7 +9,7 @@
 // /run/dsh-chroot/dsh.json，0600）。日志一律走 stderr，stdout 只有协议帧。
 import { createDshClient, readDsn } from './dsh-client.mjs'
 
-const VERSION = '1.0.0'
+const VERSION = '1.0.1'
 const DEFAULT_DSN = '/run/dsh-chroot/dsh.json'
 
 const log = (...a) => {
@@ -43,6 +43,8 @@ const dsnFile = dsnArg > 0 && process.argv[dsnArg + 1] ? process.argv[dsnArg + 1
 let client = null
 let connecting = null
 let listUnsub = null
+/** 上一次发给应用的 session/list（序列化后）。DSH 的列表 store 在内容没变时也会通知订阅者，原样转发等于刷屏。 */
+let lastListText = ''
 let lost = false
 let retry = 0
 let closing = false
@@ -74,7 +76,14 @@ function listPayload(sessions) {
 async function connectNow() {
   const { base, token } = readDsn(dsnFile)
   const c = await createDshClient({ base, token, onLost: handleLost })
-  listUnsub = c.sessions.list.subscribe(() => notify('session/list', listPayload(c.sessions)))
+  lastListText = ''
+  listUnsub = c.sessions.list.subscribe(() => {
+    const payload = listPayload(c.sessions)
+    const text = stringify(payload)
+    if (text === lastListText) return
+    lastListText = text
+    notify('session/list', payload)
+  })
   client = c
   lost = false
   retry = 0
@@ -147,12 +156,18 @@ async function openSession(sessionId) {
     reference.release()
     throw remoteError(snapshot.openError ?? { message: '会话打不开' })
   }
-  const entry = { reference, session, eventSource, unsubs: [] }
+  const entry = { reference, session, eventSource, unsubs: [], lastStatusText: '' }
   entry.unsubs.push(eventSource.subscribe(() => {
     const w = eventSource.getSnapshot()
     notify('session/event', { sessionId, revision: w.revision, hasMore: w.hasMore, change: w.change })
   }))
-  entry.unsubs.push(session.subscribe(() => notify('session/status', { sessionId, snapshot: session.getSnapshot() })))
+  entry.unsubs.push(session.subscribe(() => {
+    const snapshot = session.getSnapshot()
+    const text = stringify({ sessionId, snapshot })
+    if (text === entry.lastStatusText) return
+    entry.lastStatusText = text
+    notify('session/status', { sessionId, snapshot })
+  }))
   opened.set(sessionId, entry)
   wanted.add(sessionId)
   return entry

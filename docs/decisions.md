@@ -1818,6 +1818,11 @@ ADR-009（只读版本层）· ADR-024（payload 交付）· ADR-029（挂载表
 - 要附件 / 工作区管理 → 扩桥接接口；
 - 要多端同时在线 → 评估常驻桥接进程 + 它自己的端口与令牌。
 
+### 补记（2026-12-18）
+
+- 快照没变不重复发通知：`session/list` 与 `session/status` 按序列化后的内容去重（真机一条 prompt 收了 31 条列表通知，只有 6 种不同内容）；`session/event` 带 revision，不动。桥接层 1.0.0 → 1.0.1。
+- ssh / bridge 两层已装到设备并做了真机端到端：create / open / prompt / older / rename / close 全通，事件流到 `turn/end`；模型那一步仍报 `MISSING_CREDENTIAL`（设备没配 DeepSeek API Key），助手回复的文本还没验到。
+
 ### 相关
 
 ADR-033（ssh 层、通道）· ADR-009（只读版本层）· ADR-024（payload 交付）· [bridge.md](./bridge.md) · [payload.md](./payload.md) · [guide §10](./guide.md)。

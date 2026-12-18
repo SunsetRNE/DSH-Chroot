@@ -48,7 +48,7 @@ libtommath1|1.2.1-2build1|pool/main/libt/libtommath/libtommath1_1.2.1-2build1_ar
 # bridge 层（ADR-034）：DSH 层里没有的真 dsh-client-store 与它运行时 import 的 zustand / immer。
 # 名字|版本|sha512（base64，即 npm registry 的 dist.integrity）。实测 zustand/vanilla + zustand/middleware
 # + immer 只带 zustand 与 immer 就能跑，不需要 use-sync-external-store。
-BRIDGE_VER=1.0.0
+BRIDGE_VER=1.0.1
 BRIDGE_NPM_BASE=https://registry.npmjs.org
 BRIDGE_NPMS="@deepseek-ai/dsh-client-store|0.3.0-rc.2|MIS3HAvXRXwQJHGNJFkr/SAHYrltdo6mW97AJkpCFZqlspuV/hKXPcLriCYSfuTNwZNzQaAfCPj8oSUM7NrojA==
 zustand|4.5.7|CHOUy7mu3lbD6o6LJLfllpjkzhHXSBlX8B9+qPddUsIfeF5S/UZ5q0kmCsnRqT1UHFQZchNFDDzMbQsuesHWlw==

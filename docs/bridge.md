@@ -47,8 +47,8 @@
 | 方法 | 参数 | 何时 |
 |---|---|---|
 | `session/event` | `{sessionId, revision, hasMore, change}` | 会话事件窗口变了。`change` 是增量：`replace` / `prepend` / `append`（带 `entries`）或 `settle-assistant`（一次流式尝试落定） |
-| `session/status` | `{sessionId, snapshot}` | 会话状态变了（`running`、`openState`、`promptError`、`pendingSubmissions` …） |
-| `session/list` | `{phase, items}` | 会话列表变了 |
+| `session/status` | `{sessionId, snapshot}` | 会话状态变了（`running`、`openState`、`promptError`、`pendingSubmissions` …）。内容变了才发，快照没变不重复发 |
+| `session/list` | `{phase, items}` | 会话列表变了。同上：内容变了才发 |
 | `connection/status` | `{state, detail?}` | `lost` / `ready` / `retrying`：与 DSH 的连接断了、回来了、还在重试 |
 | `session/error` | `{sessionId, message}` | 重连后某个已打开的会话打不开了 |
 
@@ -60,7 +60,7 @@
 ```
 $ ssh root@127.0.0.1 dsh-bridge
 {"id":1,"method":"initialize"}
-{"id":1,"result":{"serverInfo":{"name":"dsh-bridge","version":"1.0.0"},…}}
+{"id":1,"result":{"serverInfo":{"name":"dsh-bridge","version":"1.0.1"},…}}
 {"id":2,"method":"session/create","params":{}}
 {"id":2,"result":{"sessionId":"session-…"}}
 {"id":3,"method":"session/prompt","params":{"sessionId":"session-…","text":"你好"}}
