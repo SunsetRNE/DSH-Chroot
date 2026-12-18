@@ -545,6 +545,12 @@ if [ "$_rc" -eq 0 ] && [ "$(_ssh_sha_of)" = "$_sha_c" ] && [ "$(cat "$T11/base/s
 else
     _no "inbox 里只有 ssh 层时不对" "rc=$_rc: $_out"
 fi
+# 换层成功后旧层（promote_layer 挪到 .old 的那份）当场清掉：这条链没有 prune_layers 收尾
+if [ ! -e "$T11/base/ssh.old" ]; then
+    _ok "只有可选层那条链换层后：旧层 base/ssh.old 不留"
+else
+    _no "换层后旧层还在" "$(ls -ld "$T11/base/ssh.old" 2>&1)"
+fi
 # (i) 再自举：ssh 层与 inbox 一致、node / dsh 不在 inbox → 10
 _out=$(B11); _rc=$?
 if [ "$_rc" -eq 10 ]; then _ok "只有 ssh 层且已一致：already-ready（10）"; else _no "只有 ssh 层且已一致时不是 10" "rc=$_rc: $_out"; fi
@@ -660,6 +666,11 @@ if [ "$_rc" -eq 0 ] && [ "$(_bridge_sha_of)" = "$_sha_b" ] && [ -f "$T15/base/br
     _ok "inbox 里只有 bridge 层：只装 bridge 层（0），node / dsh 两层没动"
 else
     _no "inbox 里只有 bridge 层时不对" "rc=$_rc: $_out"
+fi
+if [ ! -e "$T15/base/bridge.old" ]; then
+    _ok "只有可选层那条链换层后：旧层 base/bridge.old 不留"
+else
+    _no "换层后旧层还在" "$(ls -ld "$T15/base/bridge.old" 2>&1)"
 fi
 _out=$(B15); _rc=$?
 if [ "$_rc" -eq 10 ]; then _ok "只有 bridge 层且已一致：already-ready（10）"; else _no "只有 bridge 层且已一致时不是 10" "rc=$_rc: $_out"; fi

@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.3.4.3（未发布）
+
+- **可选层换层后不再留下旧层** —— 「inbox 里只有可选层」那条自举链没有 `prune_layers` 收尾，换层后旧层一直躺在 `base/<层>.old`（真机 2026-12-18：bridge 1.0.0 → 1.0.1 后留下 `bridge.old`，1.6 MB）。现在 `opt_layer_install` 在换层成功后当场清掉旧层（先确认它不是挂载点）；完整自举那条链本来就在收尾清。契约测试 6.2 / 6.3 各加一条断言。
+
 ## v1.3.3.3（未发布）
 
 - **web 端目录选择器里能直接看到工作区** —— DSH 的「选择工作区目录」从宿主账户的家目录列起，容器里是 `/root`：只有隐藏项（`.dsh`、`.ssh`），隐藏项默认不显示，列表看起来是空的，工作区 `/home/workspace` 又不在它下面（真机 2026-12-18）。后端本身正常（`directoryPicker/list` 对 `/home/workspace` 返回 OK）。现在起容器时在容器家目录建一条 `/root/workspace → /home/workspace` 符号链接，停容器时撤掉（只删自己建的那条；同名的真目录、指向别处的链接都不动）。契约测试新增 11o，`verify-runtime.sh` 多两条断言（26 → 28）。

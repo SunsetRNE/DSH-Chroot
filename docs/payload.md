@@ -145,6 +145,8 @@ node 层的 tarball sha256 与 pnpm 的 integrity 都在烘焙脚本里钉死。
 没有就跳过，**已装的层保留**（inbox 里删掉 tarball 不等于卸载）。
 inbox 里**只有**可选层（node / dsh 的 tarball 装完就删了）时：已就绪的设备只装可选层，node / dsh 一律不动、bootstrap.json 保持原样
 （先校验、后停实例、再装；校验不过时正在跑的容器不受影响）；没就绪的设备仍报 `payload-missing` —— 可选层不能顶替 node / dsh。
+可选层换层成功后，旧层（`promote_layer` 挪到 `<层>.old` 的那份）当场清掉：完整自举在收尾由 `prune_layers` 清，
+「只有可选层」那条链没有收尾，不清就会一直留在 `base/` 里（真机 2026-12-18：bridge 1.0.0 → 1.0.1 后留下 `bridge.old`）。
 
 ## 6. 与现有文件的对应关系
 

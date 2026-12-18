@@ -1363,6 +1363,13 @@ opt_layer_install() { # $1=层名 $2=层目录 $3=ok 函数名 $4=安装函数�
             mark "BOOTSTRAP switch-failed"; return 40
         fi
     fi
+    # 旧层（promote_layer 挪到 .old 的那份）不留：完整自举在收尾由 prune_layers 清，「只有可选层」那条链
+    # 没有收尾，不清就会一直躺在 base/ 里（真机 2026-12-18：bridge 1.0.0 → 1.0.1 后留下 bridge.old）。
+    # rm -rf 之前确认它不是挂载点 —— 穿过挂载点删的是底层目录的内容。
+    if [ -d "$_oi_dir.old" ] && ! grep -qF " $_oi_dir.old " /proc/mounts 2>/dev/null; then
+        rm -rf "$_oi_dir.old" 2>/dev/null || true
+        log "清理旧层：${_oi_dir##*/}.old"
+    fi
     return 0
 }
 
