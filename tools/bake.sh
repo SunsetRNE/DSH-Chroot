@@ -274,7 +274,10 @@ printf '%s\n' "$SSH_DEBS" | while IFS='|' read -r _pkg _ver _path _sha; do
     dpkg-deb -x "$_deb" "$WORK/deb/x-$_pkg" || fail "解包 $_pkg 失败"
     printf '  %s %s\n' "$_pkg" "$_ver"
 done
-SSH_COMPONENTS=$(printf '%s\n' "$SSH_DEBS" | awk -F'|' 'NF == 4 { printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), $1, $2 }')
+# --components 要的是 JSON 对象：awk 拼的是不带花括号的成员串，外面补上 {}。
+# （2026-12-18 烘焙机首跑：少了花括号，6/7 打 ssh 层时报「--components 不是合法 JSON」。）
+# openssh-client 只为它的 copyright 进层，不算层的组件 —— 与手工搭的那一层（ssh.json）一致。
+SSH_COMPONENTS=$(printf '{%s}' "$(printf '%s\n' "$SSH_DEBS" | awk -F'|' 'NF == 4 && $1 != "openssh-client" { printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), $1, $2 }')")
 # 只拿用得上的：dropbear / dropbearkey / sftp-server 三个二进制，rootfs 里没有的两个库（libtomcrypt /
 # libtommath；libc / libz / libcrypt / libgmp 用 rootfs 自己的），四份 copyright。
 install -m 755 "$WORK/deb/x-dropbear-bin/usr/sbin/dropbear" "$SSH_STAGE/bin/dropbear"
@@ -320,7 +323,8 @@ printf '%s\n' "$BRIDGE_NPMS" | while IFS='|' read -r _name _ver _sha; do
     tar -xzf "$_tgz" -C "$BRIDGE_STAGE/node_modules/$_name" --strip-components=1 || fail "解包 $_name@$_ver 失败"
     printf '  %s %s\n' "$_name" "$_ver"
 done
-BRIDGE_COMPONENTS=$(printf '%s\n' "$BRIDGE_NPMS" | awk -F'|' 'NF == 3 { printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), $1, $2 }')
+# 同上：补上花括号（--components 要的是 JSON 对象）。
+BRIDGE_COMPONENTS=$(printf '{%s}' "$(printf '%s\n' "$BRIDGE_NPMS" | awk -F'|' 'NF == 3 { printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), $1, $2 }')")
 # 冒烟（宿主路径）：三个模块过 node --check；真 store 能在 node 层自带的 node 里 import 出两个函数。
 for _f in "$BRIDGE_STAGE"/lib/*.mjs; do
     if ! "$NODE_STAGE/bin/node" --check "$_f" 2>"$WORK/smoke/bridge-check.err"; then
