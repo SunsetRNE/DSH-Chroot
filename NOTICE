@@ -23,10 +23,10 @@ source); the MIT license of our own files is unaffected.
 
 vendor/dsh — MIT
 ----------------
-Package:    @deepseek-ai/dsh 0.3.0-rc.2
+Package:    @deepseek-ai/dsh 0.3.0-rc.4
 License:    vendor/dsh/package/LICENSE
 Source:     https://github.com/deepseek-ai/deepseek-harness
-Tag:        dsh-v0.3.0-rc.2 (commit 3c8592f5417a5cb74e52832ac656260f3a3b58ee)
+Tag:        dsh-v0.3.0-rc.4 (commit 22a53e17f6b4c38096bfa655da76c46f2f9887b3)
 
 The npm package is vendored with its dependency lockfile; node_modules is
 not committed (see vendor/README.md).

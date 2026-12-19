@@ -8,6 +8,9 @@ Generated when `@deepseek-ai/dsh` is packed. A `v<T>` section lists what to chan
 
 | Item | Summary | 摘要 | English | 中文 |
 | --- | --- | --- | --- | --- |
+| Chat mode tools and working directory context | The built-in Chat preset omits the working directory line and limits tools to Web search and fetch. | 内置聊天预设省略工作目录提示，只提供网页搜索和抓取工具。 | [v0.3.0-rc.2/chat-tools/guide.md](v0.3.0-rc.2/chat-tools/guide.md) | [v0.3.0-rc.2/chat-tools/guide.zh.md](v0.3.0-rc.2/chat-tools/guide.zh.md) |
+| Computer Use offers the `computer-use` skill by default | Native Computer Use providers now offer the built-in computer-use skill by default, which can override a same-name skill. | 原生电脑操作提供方默认注册内置的 computer-use 技能，可能会覆盖同名技能。 | [v0.3.0-rc.2/computer-use-skill/guide.md](v0.3.0-rc.2/computer-use-skill/guide.md) | [v0.3.0-rc.2/computer-use-skill/guide.zh.md](v0.3.0-rc.2/computer-use-skill/guide.zh.md) |
+| Computer use is on by default | Computer use loads by default on macOS and Windows, so a profile that omits ui-cua.enabled now exposes its tools and window previews. | 自动电脑操作在 macOS 和 Windows 上默认开启，未设置 ui-cua.enabled 的配置会开始加载其工具与窗口预览。 | [v0.3.0-rc.2/cua-default-enabled/guide.md](v0.3.0-rc.2/cua-default-enabled/guide.md) | [v0.3.0-rc.2/cua-default-enabled/guide.zh.md](v0.3.0-rc.2/cua-default-enabled/guide.zh.md) |
 | Remove old CUA build output when `make clean` stops | Old native build output can stop make clean after the Computer use packages move out of the experimental group. | 自动电脑操作相关包移出实验组后，旧目录里的原生构建产物可能导致 make clean 中止。 | [v0.3.0-rc.2/cua-native-cleanup/guide.md](v0.3.0-rc.2/cua-native-cleanup/guide.md) | [v0.3.0-rc.2/cua-native-cleanup/guide.zh.md](v0.3.0-rc.2/cua-native-cleanup/guide.zh.md) |
 
 ## v0.3.0-rc.1

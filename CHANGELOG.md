@@ -2,6 +2,14 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.4.1.4（未发布）
+
+- **基线抬到 DSH 0.3.0-rc.4（台账 `seq=4`）** —— DSH 0.3.0-rc.2 → 0.3.0-rc.4（npm `next` 通道，2026-12-17 发布），floor 跟 baked。`engines` 与 rc.2 相同（`node ^24.22.3 || >=26.13.1`），所以 Node 仍 26.15.0、`NODE_FLOOR` 仍 26.13.1。上游变化：rc.3 默认启用自动电脑操作（CUA）插件，并修掉聊天模式启用插件时多带非预期工具的问题；rc.4 让 Bash 工具可以省略 `description`。依赖名集合与 rc.2 相同，cordis `~4.2.0 → ~4.2.1`、schemastery `~3.20.0 → ~3.20.1`。见 [docs/baseline.md §6](docs/baseline.md)。
+- **payload 四层重烘（`tools/bake.sh`，arm64 烘焙机，2026-12-20）** —— 两次独立安装的树哈希相同（48,545 项，aggregate `36298481…`）。`dsh-0.3.0-rc.4.tar.gz` 225,768,927 字节 · sha256 `106da072…`；node（`a82dfb83…`）/ ssh 1.0.0（`3fce2ae0…`）/ bridge 1.0.1（`2d953e20…`）三层与上一版逐字节相同，设备上已装的不用换。烘焙机宿主路径冒烟：`dsh --version` = 0.3.0-rc.4、node-pty 起 PTY、sdk 握手 1404 ms。安装树基准（`npm-shrinkwrap.json` / `tree.sha256` / `SOURCE.json`）与 `manifest.layers` 已回写真值。见 [docs/payload.md §4](docs/payload.md)。
+- **桥接层的 `dsh-client-store` 钉在 0.3.0-rc.2 不动** —— 与 0.3.0-rc.4 的包逐字节相同（只差版本号与 cordis 的 peer 范围 `~4.2.0 → ~4.2.1`），所以桥接层不重打；桥接 import 的 DSH 内部模块在 rc.4 的树里都还在（静态核对），真机端到端待复验。
+- **门禁** —— 整套 23 步全绿：版本闸门 98 条向量 × 4 个实现、`test-versioning` 26/26、`vendor-check`、`build-module --selftest` 26/26、dash + mksh 双端的 `test-service` 201 条 / `test-diag` / `test-dsh-ctl` / `verify-gate-device` 98/98 / `test-sdk-protocol`、`test-json`、`test-webui`、payload 构建器自测、桥接单元测试。
+- **真机复验待做** —— 刷入 1.4.1.4、投递新的 dsh 层、`bootstrap --offline`、`verify-runtime.sh` 与四件复验。
+
 ## v1.4.1.3（未发布）
 
 - **WebUI 卡顿与首屏白屏** —— 用户报「管理器里很卡，首次进入还有很长的大白屏」（其他模块的 WebUI 没这样）。已证实：`ksu.exec` 同步占住 JS 线程（调用期间不能画、不能点；设备上的管理器 `me.yuki.fina` 2.0.6，桥接方法在返回前就把命令跑完），而页面启动时在首帧之前就调它、每翻一页又调一次 `status --json`（真机上每次约 5 秒）。现在页面每次调它之前先让出一帧（启动先出骨架）；翻页走缓存，同一份数据 5 秒内不重读、日志按「标签 + 行数」缓存；点刷新、做完动作（启停 / 授权）、离开超过 10 秒回到前台才强制重读；诊断只在点「运行诊断」时跑。「关于」页新增「自检」卡片，显示首帧时间、最近一条命令的往返 / 调用内 / 最大帧间隔、最长一条与「同步 / 异步」判定 —— 真机上每次卡多少毫秒看这几个数字（2026-12-20 真机：首帧 38 ms，最长一条在调用里停了 1617 ms）。判定按最长一条给；第一版按最近一条给，把几十毫秒的小命令误判成异步，已改。无头浏览器里用同步阻塞 300 ms 的假 `ksu.exec` 验过页面逻辑（19 项全过）。见 [docs/webui.md §6](docs/webui.md)。

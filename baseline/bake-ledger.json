@@ -21,6 +21,12 @@
       "baked": "0.3.0-rc.2",
       "date": "2026-12-16",
       "note": "抬到 npm next 通道的最新 RC（latest = next = 0.3.0-rc.2，2026-12-14 发布；ADR-022 只追 RC）。0.3.0-rc.2 的 package.json 首次带 engines（node ^24.22.3 || >=26.13.1），旧 node 层 24.21.0 不满足 → node 层同步抬到 26.15.0（自带 npm 11.21.3）并与 dsh 层一起重烘；pnpm 仍 11.28.5；floor 跟 baked。tarball 取自 registry.npmjs.org，sha1 与 dist.shasum、sha512 与 dist.integrity 对账（sha256 ea7632ce…bcf439）。payload 两层、安装树基准（shrinkwrap / tree.sha256）与真机复验待做。"
+    },
+    {
+      "seq": 4,
+      "baked": "0.3.0-rc.4",
+      "date": "2026-12-20",
+      "note": "抬到 npm next 通道的最新 RC（latest = next = 0.3.0-rc.4，2026-12-17 发布；ADR-022 只追 RC）。上游变化：rc.3 默认启用自动电脑操作（CUA）插件，并修掉聊天模式启用插件时多带非预期工具的问题；rc.4 让 Bash 工具可以省略 description。engines 与 0.3.0-rc.2 相同（node ^24.22.3 || >=26.13.1），node 层 26.15.0 与 NODE_FLOOR 26.13.1 不动；cordis ~4.2.0 → ~4.2.1、schemastery ~3.20.0 → ~3.20.1，@deepseek-ai/dsh-* 全部跟到 0.3.0-rc.4，依赖名集合与 rc.2 相同。floor 跟 baked。tarball 取自 registry.npmjs.org，sha1 与 dist.shasum、sha512 与 dist.integrity 对账（sha256 b4fb1d44…ace8382）。payload 四层与安装树基准（shrinkwrap / tree.sha256）由 tools/bake.sh 重烘后回写。"
     }
   ]
 }

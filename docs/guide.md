@@ -1,6 +1,6 @@
 # DSH 容器化替代 DSHA —— 项目指引
 
-> 状态：**设计已定稿，实施已开工**（2026-10-17：模块身份定稿 + 产物生成器收口 + 首次提交；2026-10-18：版本号分层（ADR-025）+ 版本闸门接线（ADR-026）；2026-10-19：**payload 首烘**（Node 24.21.0 + pnpm 11.28.5 + DSH 0.2.0-rc.2）+ **vendor 基准线**（ADR-027）+ 模块 **1.0.2.1**；2026-10-28：**P1 协议闭环**（ADR-028）+ 基线抬到 **0.2.1-rc.4**（台账 `seq=2`，floor 同值）+ 模块 **1.0.2.2**；晚间：**P2 容器启动闭环**（ADR-029）+ 模块 **1.0.3.2**；2026-10-29：**payload 重烘 + 真值同步**、`status`/`diag` 两处「假话」修正（模块 **1.0.4.2**）；2026-12-16：**基线抬到 DSH 0.3.0-rc.2 + Node 26.15.0**（台账 `seq=3`、floor 同值；payload 与安装树基准待容器内重烘，模块 **1.0.4.3**））。
+> 状态：**设计已定稿，实施已开工**（2026-10-17：模块身份定稿 + 产物生成器收口 + 首次提交；2026-10-18：版本号分层（ADR-025）+ 版本闸门接线（ADR-026）；2026-10-19：**payload 首烘**（Node 24.21.0 + pnpm 11.28.5 + DSH 0.2.0-rc.2）+ **vendor 基准线**（ADR-027）+ 模块 **1.0.2.1**；2026-10-28：**P1 协议闭环**（ADR-028）+ 基线抬到 **0.2.1-rc.4**（台账 `seq=2`，floor 同值）+ 模块 **1.0.2.2**；晚间：**P2 容器启动闭环**（ADR-029）+ 模块 **1.0.3.2**；2026-10-29：**payload 重烘 + 真值同步**、`status`/`diag` 两处「假话」修正（模块 **1.0.4.2**）；2026-12-16：**基线抬到 DSH 0.3.0-rc.2 + Node 26.15.0**（台账 `seq=3`、floor 同值；payload 与安装树基准待容器内重烘，模块 **1.0.4.3**）；2026-12-20：**基线抬到 DSH 0.3.0-rc.4**（台账 `seq=4`、floor 同值；Node 26.15.0 不动；payload 四层与安装树基准已重烘，模块 **1.4.1.4**））。
 > 阶段二（自定义内核 / Droidspaces）已按你的决定裁掉，仅在 `docs/pitfalls.md` 里留作"进阶与触发条件"。
 > 本文档集是给"未来的你"看的：过一段时间回来，只读本文件就能恢复全部上下文。
 
@@ -23,10 +23,11 @@
 | **版本闸门接线（ADR-026）** | ✅ 2026-10-18：`decide` 纯函数（22 条向量 · 5 实现 98/98）· `service.sh start` 前判定 · 低于 floor **回落 baked** · 新退出码 **50** · 壳契约 135 条（dash/mksh） |
 | **模块打包（引导器包）** | ✅ 2026-10-18：`tools/build-module.py` · 确定性 + 安装模拟 **23/23**（[docs/module.md](./module.md)）· 首装失败已定位并修（A23：包根 `install.sh` 被判 legacy）。2026-10-19：13 条目，内置 `bin/chroot-distro`（GPLv3）+ 随包许可证。2026-10-28：**14 条目**（+`lib/errors.sh`）/ 自测 **24/24** |
 | **vendor 基准线（ADR-027）** | ✅ 2026-10-19：chroot-distro 脚本原样 + GPLv3；DSH tarball + 616 包 shrinkwrap + **68,198 项** `tree.sha256`（两次独立安装树哈希相同；2026-10-28 随 rc.4 整份重做）；`tools/vendor-check.py` 进 CI；仓库 MIT / 组件 GPLv3 双声明 |
-| **payload（两层）** | ✅ 2026-10-19 首烘 / **2026-10-28 换 dsh 层**：`node-24.21.0.tar.gz` 60.4 MiB · `dsh-0.2.1-rc.4.tar.gz` 154.0 MiB（68,202 条目 / 63,045 文件 / sha256 `7c31ca6a…`）；两次独立安装树哈希相同；**真实归档离线自举 89 s → status ok (baked)**（[payload.md](./payload.md) §4）。**2026-12-16 两层重烘**：`node-26.15.0.tar.gz` 65.5 MiB · `dsh-0.3.0-rc.2.tar.gz` 215.6 MiB（48,487 条目 / 43,381 文件 / sha256 `69acec06…`），两次独立安装树哈希相同（48,482 项）；`tools/bake.sh` + `bake.yml`（arm64 托管机，手动触发） |
+| **payload（两层）** | ✅ 2026-10-19 首烘 / **2026-10-28 换 dsh 层**：`node-24.21.0.tar.gz` 60.4 MiB · `dsh-0.2.1-rc.4.tar.gz` 154.0 MiB（68,202 条目 / 63,045 文件 / sha256 `7c31ca6a…`）；两次独立安装树哈希相同；**真实归档离线自举 89 s → status ok (baked)**（[payload.md](./payload.md) §4）。**2026-12-16 两层重烘**：`node-26.15.0.tar.gz` 65.5 MiB · `dsh-0.3.0-rc.2.tar.gz` 215.6 MiB（48,487 条目 / 43,381 文件 / sha256 `69acec06…`），两次独立安装树哈希相同（48,482 项）；`tools/bake.sh` + `bake.yml`（arm64 托管机，手动触发）。**2026-12-20 四层重烘**：`dsh-0.3.0-rc.4.tar.gz` 215.3 MiB（48,550 条目 / 43,439 文件 / sha256 `106da072…`），两次独立安装树哈希相同（48,545 项）；node / ssh / bridge 三层与上一版逐字节相同 |
 | **P1 载体（sdk profile）** | ✅ **协议闭环**（2026-10-28，[ADR-028](./decisions.md)）：`dsh --profile sdk` 走 **stdio JSON-RPC** · `initialize`→`serverInfo` 全往返 **1221 ms** · 设备探针 `verify-sdk-protocol.sh` + CI 契约 `test-sdk-protocol.sh` **22 条**（dash；mksh 再 3 条） |
 | **P2 载体（web profile，真容器启动）** | ✅ **闭环**（2026-10-28，[ADR-029](./decisions.md)）：真 chroot + 两层 `bind(ro)` → `dsh web --port 0` → 启动行取端口/token → `run/dsh.json`(0600)；真机 `http=200` / 37,971 B / `<title>DeepSeek Harness</title>`，无 token → 401；停后挂载清零。设备探针 `verify-runtime.sh` **18 条** · 契约测试 **47 条**（dash）· 新退出码 **60** |
 | **基线抬升（seq=3）** | ⏳ 2026-12-16：DSH **0.3.0-rc.2**（npm `next`，2026-12-14 发布）+ Node **26.15.0**（0.3.0-rc.2 的 `engines` 要求 `^24.22.3 \|\| >=26.13.1`，旧 node 层 24.21.0 不满足）；floor 跟 baked；vendor tarball 与安装树基准已换、payload 两层已重烘（2026-12-16）；真机复验待做 |
+| **基线抬升（seq=4）** | ⏳ 2026-12-20：DSH **0.3.0-rc.4**（npm `next`，2026-12-17 发布）；`engines` 与 rc.2 相同，Node 仍 26.15.0；floor 跟 baked；vendor tarball 与安装树基准已换、payload 四层已重烘（2026-12-20）；真机复验待做 |
 | 阻塞项 | 真机复验（抬基线后）：装 payload → `bootstrap --offline` → `verify-runtime.sh` 与四件复验 |
 
 **下一步该做的**（按顺序）：

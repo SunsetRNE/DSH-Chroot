@@ -90,7 +90,19 @@ python3 tools/build-payload.py --selftest        # 两层各自：确定性 + �
 | node | `node-24.21.0.tar.gz` | 60.4 MiB | 227 MiB | Node 官方 tarball + pnpm 11.28.5 |
 | dsh | `dsh-0.2.1-rc.4.tar.gz` | 153.7 MiB | 752 MiB | 68,143 条目（干净 `npm i -g` 树 + `bin/dsh` wrapper） |
 
-**当前基线（台账 `seq=3`，2026-12-16 由 `tools/bake.sh` 烘）**：
+**当前基线（台账 `seq=4`，2026-12-20 由 `tools/bake.sh` 烘）**：
+
+| 层 | 归档 | 压缩后 | 解压后 | 内容 |
+|---|---|---|---|---|
+| node | `node-26.15.0.tar.gz` | 65.5 MiB | 243 MiB | 与 `seq=3` 逐字节相同（sha256 `a82dfb83…`） |
+| dsh | `dsh-0.3.0-rc.4.tar.gz` | 215.3 MiB | 697.9 MiB | 48,550 条目（665 包的干净 `npm i -g` 树 + `bin/dsh` wrapper） |
+| ssh | `ssh-1.0.0.tar.gz` | 635 KiB | — | 与 `seq=3` 逐字节相同（sha256 `3fce2ae0…`） |
+| bridge | `bridge-1.0.1.tar.gz` | 251 KiB | — | 与 `seq=3` 逐字节相同（sha256 `2d953e20…`） |
+
+dsh 层做了两次独立 `npm i -g`，48,545 项树清单逐字节相同（aggregate `36298481…`），tar 由该树确定性构建；
+烘焙机宿主路径冒烟：`dsh --version` = 0.3.0-rc.4、node-pty 起 PTY、sdk 握手 1404 ms（`tools/verify-sdk-protocol.sh`）。
+
+**上一版基线（台账 `seq=3`，2026-12-16 由 `tools/bake.sh` 烘）**：
 
 | 层 | 归档 | 压缩后 | 解压后 | 内容 |
 |---|---|---|---|---|
@@ -175,7 +187,7 @@ inbox 里**只有**可选层（node / dsh 的 tarball 装完就删了）时：�
 
 | 组件 | 值 | 来源 / 校验 |
 |---|---|---|
-| Node | **26.15.0**（linux-arm64） | 官方 tarball，sha256 `9e5b85bc…fd30af`；0.3.0-rc.2 的 `engines` 要求 `^24.22.3 \|\| >=26.13.1` |
+| Node | **26.15.0**（linux-arm64） | 官方 tarball，sha256 `9e5b85bc…fd30af`；0.3.0-rc.2 与 0.3.0-rc.4 的 `engines` 都要求 `^24.22.3 \|\| >=26.13.1` |
 | npm | **11.21.3** | 随 Node 26.15.0 |
 | pnpm | **11.28.5** | 不变（npm registry，sha512 `SEVj0wtM…Nng==`） |
 | libatomic.so.1 | 随 Ubuntu 24.04 的 `libatomic1`（gcc-14） | 烘焙机 apt 包原样拷进 node 层 `lib/`；Node 26 需要它而精简 rootfs 没有；GPL-3.0-or-later + GCC Runtime Library Exception 3.1（[NOTICE](../NOTICE)） |
