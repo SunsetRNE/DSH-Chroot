@@ -4,7 +4,7 @@
 > 角色是**只做后台管理**；DSH 网页交给浏览器。DSH 自己的「连接到此 Host」拦截页是视觉参考，浏览器导航栏是导航参考。
 > 2026-12-19 用户对设计里的待决问题给了决定：SSH 授权进第一版；装层 / 自举暂时不做；壳要出 `--json`；「打开 DSH」带 token 的问题还没定（§7.1）。
 > 同日已按这些决定实现：壳的 `status --json` / `diag --json` / `open`、生产版页面 `webroot/index.html`（已进模块包）。
-> 2026-12-20：用户报「管理器里很卡、首次进入长时间白屏」——证实 `ksu.exec` 同步阻塞、真机上每次 `status --json` 要约 5 秒；页面改成先画一帧再调它、翻页走缓存（§6），壳的 JSON 输出改成记录流（真机约 5.1 秒 → 2.1 秒，§5.4）。
+> 2026-12-20：用户报「管理器里很卡、首次进入长时间白屏」——证实 `ksu.exec` 同步阻塞、真机上每次 `status --json` 要约 5 秒；页面改成先画一帧再调它、翻页走缓存（§6），壳的 JSON 输出改成记录流（真机约 5.1 秒 → 2.1 秒，§5.4）；§7.1 里没有出处的兑换流程已撤回。
 > 仓库里看界面：`design/webui/index.html`（跳到生产版并带 `?mock`，示例数据在 `design/webui/mock.js`）。
 > **没验**：设备上 Root 管理器的 WebView（§6）。
 
@@ -290,18 +290,35 @@ rm -f /data/local/dsh/run/tmp/webui-key.<随机>.pub
 | | 做法 | 暴露面 | 代价 |
 |---|---|---|---|
 | 甲 | 打开时不带任何凭据：`http://127.0.0.1:PORT/` | 零 | 浏览器有 30 天 cookie 就直接进；没有就停在 DSH 登录页，要另一台已登录设备配对，或粘贴链接。首次麻烦 |
-| 乙（推荐） | 一次性登录邀请：壳经桥接调 DSH 的 `remoteConnection.create()` 拿一次性凭据，`am start` 打开 `http://127.0.0.1:PORT/?login=qr#<凭据>`；Host 页自带的脚本把凭据 POST 回去（204）后 `location.replace("./")` 登录 | 长期令牌不出 root。交给浏览器的是一次性、有固定过期时间、只能在设备本机用的凭据，用掉即失效 | 桥接层加一个方法；壳加 `open` 动词；桥接层没装时退到甲。要真机验 `create()` 能不能用启动令牌建立的会话调 |
+| 乙 | 一次性登录邀请：壳经桥接调 DSH 的 `remoteConnection.create()` 拿一次性凭据，再把「带这张邀请的登录地址」交给浏览器 | 长期令牌不出 root。交给浏览器的是一次性、有固定过期时间的凭据，用掉即失效 | 兑换地址的格式、桥接能不能调到 `create()`、只听回环的部署下邀请是否可用，三项都没有真机验证（见下）；桥接层没装时退到甲 |
 | 丙 | 维持现状：长期令牌进 URL | 上面三条都有 | 不推荐：违反 DSH 自己的 never log |
 
-DSH 侧的依据：`ctx.remoteConnection.create()` ——「Authorize a new browser by generating a one-use login invitation; replaces any older invitation」，返回凭据和固定过期时间（同一份文档）。Host 页脚本处理 `?login=qr#<token>`：把凭据 POST 到 `/?login=qr`，204 后 `location.replace("./")`；凭据在 URL 片段里，不随 GET 发给服务端。`create()` 会顶掉上一张没用过的邀请，所以两个浏览器同时首次登录时，先点的那次会失效，要再点一次。
+**DSH 侧的依据（2026-12-20 逐条核对过 `vendor/dsh/package/docs`）。**
 
-另外可选（治回环端口本身，与上面三个方案无关）：用 iptables 的 owner 匹配只放行浏览器 uid 与 root 连 DSH 端口，别的应用连不上。复杂、容易把自己锁在外面，先不做。
+已证实：
 
+- `ctx.remoteConnection` 是 `@Remote` 服务，标题是「Owner-authorized browser login through QR codes, private links, or pairing requests」（`subsystems/web-server.md`）。
+- `create()`：「Authorize a new browser by generating a one-use login invitation; replaces any older invitation. @returns the invitation credential and its fixed expiry.」
+  `status(id)` 只读邀请状态、不泄露凭据；`cancel(id)` 撤销没用过的邀请（撤销不会收回已经发出去的浏览器会话）。
+- `ticketLifetimeMs` 是邀请有效期（`config-catalog.md` 的 `@deepseek-ai/dsh-client-remote-connection`），文档里**没给默认值**；兑换后的浏览器凭据默认 30 天（`cookieMaxAgeDays`）。
+- 另有配对申请（`pairingRequests` + 批准 / 拒绝）：新浏览器自己申请，已登录的浏览器批准。
+
+**撤回**：上一版这里写的「Host 页脚本处理 `?login=qr#<token>`：把凭据 POST 到 `/?login=qr`，204 后 `location.replace("./")`」——
+`login=qr` 在仓库和 DSH 文档里都查不到出处（`grep -rn "login=qr"` 只命中本文自己），实现代码不在 vendor 包里。**带邀请的登录地址长什么样，目前不知道。**
+
+没证实：① 桥接能不能调到 `create()` —— 桥接装配的是 web 客户端包（`cordis` + `dsh-api-gateway/client` + `dsh-client-store`），`remoteConnection` 属于 `client/remote-connection` 包，DSH 层里有没有这个包、桥接的 Context 能不能拿到这个服务，没验；
+② `status(null)` 返回的「deployment availability」在只听回环的部署上是否可用，没验；③ 邀请有效期默认值，没出处。
+
+风险（即便能用）：邀请也是 bearer 凭据，先兑换的人拿到 owner 会话（默认 30 天 cookie）；隐式 intent 仍可能被别的应用接走；`create()` 会顶掉上一张没用过的邀请；logcat 的 `START … dat=<地址>` 会记下带凭据的地址（壳不打印，logcat 那行免不了）。
+
+**结论**：机制是 DSH 自己的正经流程，方向靠谱；但对我们这个用法三项没验，**第一版维持方案甲**。
+方案甲加上 DSH 自带的配对申请，登录闭环本来就不需要 WebUI 传凭据：浏览器里没有登录时停在 DSH 自己的「连接到此 Host」页，在那里申请配对、到已登录的浏览器里批准。
+要验方案乙按这个顺序：在设备上看 DSH 网页（已登录）里有没有「二维码 / 私密链接」入口、它给出的地址长什么样 → 看 DSH 层 `node_modules/@deepseek-ai/` 里有没有 `dsh-client-remote-connection` → 桥接里试调 `status(null)`。
 页面这边与选哪个无关：页面只调 `dsh-ctl open`，不读 token；壳按选定的方案实现 `open`。
 
-**当前实现（2026-12-19）：暂行方案甲。** 壳的 `open` 动词只把 `http://127.0.0.1:PORT/` 交给浏览器（`am start --user 0 -a android.intent.action.VIEW -d <地址>`），不带任何凭据；
+**当前实现：暂行方案甲。** 壳的 `open` 动词只把 `http://127.0.0.1:PORT/` 交给浏览器（`am start --user 0 -a android.intent.action.VIEW -d <地址>`），不带任何凭据；
 没在运行 / 进程没了 / 没有端口记录时拒绝（退出码 60 / 60 / 30），不拉浏览器。页面上如实写了「不带登录信息：浏览器里已有登录就直接进，否则停在 DSH 自己的『连接到此 Host』页」。
-方案乙仍是我推荐的做法，但要先在真机上验 `create()` 能不能用启动令牌建立的会话调；等用户拍板再做。
+方案乙等上面三项真机验证有结果、用户拍板再做。
 
 ### 7.2 标签页计数的语义（还没答）
 
@@ -313,6 +330,7 @@ DSH 侧的依据：`ctx.remoteConnection.create()` ——「Authorize a new brow
 - 装层 / 自举暂时不做，看迭代（§2.3 第 13 项）。
 - 壳出 `--json`（§5.2 / §5.3）。
 - 「打开 DSH」先按方案甲实现（不带凭据），方案乙待真机验证后再定（§7.1）。
+- （2026-12-20）核查后方案乙仍缺三项真机验证，维持方案甲；标签页计数语义用户没答，仍是「页面栈深度」（§7.2）。
 
 ## 8. 落地清单
 
@@ -323,7 +341,7 @@ DSH 侧的依据：`ctx.remoteConnection.create()` ——「Authorize a new brow
 - 页面：`webroot/index.html`（生产版）+ `tools/test-webui.py`（已接进门禁）；`design/webui/mock.js` 与跳转页只服务仓库预览。
 - 打包：`tools/build-module.py` 的 `ENTRIES` 加了 `webroot/index.html`，自检加了三条断言（webroot 下只有它、权限 644）。
 - 文档：`manifest.json` 的 `module.name`（`tools/gen-version.py` 生成）、[module.md](module.md) 的条目表、本文。
-- （2026-12-20）壳的 JSON 输出改记录流 + 单次 sed（§5.4，含实测数字）；页面先画后调 + 缓存 + 自检（§6），`tools/test-webui.py` 加了 7 条静态断言。
+- （2026-12-20）壳的 JSON 输出改记录流 + 单次 sed（§5.4，含实测数字）；页面先画后调 + 缓存 + 自检（§6），`tools/test-webui.py` 加了 7 条静态断言；§7.1 撤回无出处的兑换流程。
 
 待做：
 
