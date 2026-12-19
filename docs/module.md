@@ -23,6 +23,7 @@
 | `lib/errors.sh` | **报错表**（由 `spec/errors.json` 生成，`dsh-ctl diag` 判读用） | 644 |
 | `licenses/chroot-distro/LICENSE` | GPLv3 全文（内置组件合规） | 644 |
 | `licenses/chroot-distro/SOURCE.json` | 版本 / 来源 / sha256 | 644 |
+| `webroot/index.html` | 模块 WebUI（Root 管理器里打开；单文件、无外链，见 [webui.md](webui.md)） | 644 |
 
 **为什么壳放在 `bin/` 而不是包根**：模块根目录会被管理器整体替换（更新），而 `/data/local/dsh/`
 是跨版本的运行域（state 在里面）。包根只留"安装期/开机期"的钩子，运行期文件由 `install.sh` 落盘。

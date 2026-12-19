@@ -52,6 +52,8 @@ ENTRIES = [
     ("lib/errors.sh", os.path.join(ROOT, "lib", "errors.sh"), 0o644),
     ("licenses/chroot-distro/LICENSE", os.path.join(ROOT, "vendor", "chroot-distro", "LICENSE"), 0o644),
     ("licenses/chroot-distro/SOURCE.json", os.path.join(ROOT, "vendor", "chroot-distro", "SOURCE.json"), 0o644),
+    # Root 管理器的 WebUI（KernelSU：模块目录里有 webroot/index.html 就显示 WebUI 按钮）。单文件，见 docs/webui.md
+    ("webroot/index.html", os.path.join(ROOT, "webroot", "index.html"), 0o644),
 ]
 
 EXECUTABLES = [arc for arc, _, mode in ENTRIES if mode == 0o755]
@@ -216,6 +218,10 @@ def selftest():
         missing = sorted(required - names)
         chk("必需条目齐全", not missing, ", ".join(missing))
         chk("包根没有 install.sh（legacy 陷阱 A23）", "install.sh" not in names)
+        webroot = sorted(n for n in names if n.startswith("webroot/"))
+        chk("webroot 下只有 index.html（页面是单文件）", webroot == ["webroot/index.html"], ", ".join(webroot))
+        chk("webroot/index.html 权限 644",
+            ((zf.getinfo("webroot/index.html").external_attr >> 16) & 0o777) == 0o644)
         bad_modes = []
         for arc in EXECUTABLES:
             info = zf.getinfo(arc)

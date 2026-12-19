@@ -100,6 +100,17 @@ jobs:
       - name: 入口契约测试（dash）
         run: dash tools/test-dsh-ctl.sh
 
+      # 模块 WebUI 的数据契约：status --json / diag --json / open（docs/webui.md §5）。
+      # 页面只认 JSON：多打一行标记、少转义一个引号就是整页空白，所以单独钉一份；
+      # 脚本自己依次跑 dash 与 mksh，并比两者输出逐字段一致
+      - name: JSON 契约测试（dash + mksh）
+        run: python3 tools/test-json.py
+
+      # 模块 WebUI 页面本身：单文件、无外链、不联网；命令白名单与 token 打码逐条钉住
+      # （把页面里的纯函数区原样抽出来在 Node 里跑，不依赖浏览器）
+      - name: WebUI 页面契约测试
+        run: python3 tools/test-webui.py
+
       # payload 打包器：确定性 + 校验 + 篡改检测
       - name: payload 构建器自测
         run: python3 tools/build-payload.py --selftest

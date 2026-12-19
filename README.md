@@ -105,6 +105,7 @@ dsh-ctl diag        # 0=没发现已知问题 / 1=命中（给错误码 + 自证
 | [docs/module.md](docs/module.md) | 模块包布局（14 条目）、安装流程、为什么壳放在 `bin/` |
 | [docs/payload.md](docs/payload.md) | payload 规范：两层（+ 可选 ssh / bridge 层）/ 每层两件套 / 确定性构建 / 五道校验链 |
 | [docs/bridge.md](docs/bridge.md) | 桥接 `dsh-bridge` 的按行 JSON-RPC 接口：请求 / 通知 / 错误码 / 例子 / 边界 |
+| [docs/webui.md](docs/webui.md) | 模块 WebUI：功能盘点（P0 / P1 / P2）、导航栏与页面结构、视觉规范、命令白名单 |
 
 ## 开发
 

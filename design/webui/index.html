@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSH Chroot · WebUI 仓库预览</title>
+<!--
+  仓库预览入口：界面只有一份（webroot/index.html，也就是装进模块的那份），
+  这里只是跳过去并带上 ?mock，让它加载 design/webui/mock.js 的示例数据。
+  旧的截图用法照样能用：design/webui/index.html?scene=hit&theme=dark
+-->
+<meta http-equiv="refresh" content="0; url=../../webroot/index.html?mock">
+</head>
+<body>
+<p>正在打开仓库预览（示例数据）… 没跳过去就点 <a href="../../webroot/index.html?mock">webroot/index.html?mock</a></p>
+<script>
+  location.replace('../../webroot/index.html?mock' + (location.search ? '&' + location.search.slice(1) : '') + location.hash);
+</script>
+</body>
+</html>

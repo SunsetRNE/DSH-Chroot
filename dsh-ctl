@@ -20,6 +20,8 @@
 #     bootstrap [--offline] | install <file> | help
 #     diag
 #     ssh authorize <公钥文件>                      ← 把一把公钥写进模块域的 authorized_keys
+#     open                                          ← 把 DSH 网页交给浏览器（不带凭据）
+#     status --json | diag --json                   ← 给模块 WebUI：stdout 只有 JSON（cgroup 行与标记走 stderr）
 #     repair | rebuild | upgrade <ver> | purge      ← 尚未实现，会明确报出来
 #
 # cgroup 搬家是 **best-effort + 必须报实情**（ADR-019 决定 B）：
@@ -119,7 +121,7 @@ cgroup_move() {
 # ---------- 动词校验 ----------
 _verb=${1:-}
 case $_verb in
-    boot|start|stop|restart|status|bootstrap|install|logs|diag|ssh|help|--help|-h|"") ;;
+    boot|start|stop|restart|status|bootstrap|install|logs|diag|ssh|open|help|--help|-h|"") ;;
     repair|rebuild|upgrade|purge)
         audit "$_verb"
         printf 'dsh-ctl: 动词 "%s" 尚未实现（ADR-019 里已定，实现排在 service.sh 之后）\n' "$_verb" >&2
@@ -127,7 +129,7 @@ case $_verb in
         ;;
     *)
         audit "ERROR:$_verb"
-        printf 'dsh-ctl: 未知动词 "%s"。可用: boot start stop restart status bootstrap install logs diag ssh help\n' "$_verb" >&2
+        printf 'dsh-ctl: 未知动词 "%s"。可用: boot start stop restart status bootstrap install logs diag ssh open help\n' "$_verb" >&2
         exit 2
         ;;
 esac
@@ -138,8 +140,13 @@ esac
 # ---------- cgroup 搬家只对手动路径有意义；boot 路径跳过 ----------
 # diag 也必须跳过：它的契约是**只读**（ADR-030）——搬家会改写本进程的 cgroup 归属，
 # 那是「改状态」。诊断命令不该在被诊断的系统上留下痕迹。
+# status --json 的 stdout 必须是纯 JSON（调用方要 JSON.parse）：搬家报告改走 stderr，照常搬、照常报。
 if [ "$_verb" != "boot" ] && [ "$READONLY" -eq 0 ]; then
-    cgroup_move
+    if [ "$_verb" = "status" ] && [ "${2-}" = "--json" ]; then
+        cgroup_move >&2
+    else
+        cgroup_move
+    fi
 fi
 
 # ---------- exec，原样传参 ----------

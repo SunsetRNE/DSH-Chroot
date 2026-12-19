@@ -2,6 +2,10 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.4.0.3（未发布）
+
+- **模块 WebUI（Root 管理器端）：状态 / 起停 / 诊断 / 日志 / 层信息 / SSH 授权** —— `webroot/index.html` 单文件、无外链、不联网，经 `ksu.exec` 以 root 调壳，页面只发白名单里的命令（公钥临时文件只认页面自己刚登记的那一个），token 不上页面；DSH 网页交给浏览器。壳新增 `status --json`、`diag --json`（字段见 [docs/webui.md §5](docs/webui.md)）与 `open` 动词（暂行不带凭据，见 §7.1），`status --json` 经 `dsh-ctl` 时 cgroup 报告改走 stderr；不带 `--json` 的文本输出逐字未变（14 个现场对照过）。`manifest.json` 的 `module` 多一个 `name`。新契约测试 `tools/test-json.py`（dash / mksh / 真机 toybox 工具集，三份输出逐字段一致；顺带抓到 toybox `tr` 不认八进制范围、会删掉 JSON 字符串里的连字符）与 `tools/test-webui.py`（页面静态检查 + 白名单 / 打码纯函数）。仓库预览：`design/webui/index.html`。**设备上管理器的 WebView 未验。**
+
 ## v1.3.4.3（未发布）
 
 - **可选层换层后不再留下旧层** —— 「inbox 里只有可选层」那条自举链没有 `prune_layers` 收尾，换层后旧层一直躺在 `base/<层>.old`（真机 2026-12-18：bridge 1.0.0 → 1.0.1 后留下 `bridge.old`，1.6 MB）。现在 `opt_layer_install` 在换层成功后当场清掉旧层（先确认它不是挂载点）；完整自举那条链本来就在收尾清。契约测试 6.2 / 6.3 各加一条断言。

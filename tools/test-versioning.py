@@ -205,7 +205,8 @@ def main():
     tpl_path = os.path.join(c.dir, "manifest.example.json")
     with open(TEMPLATE, encoding="utf-8") as fh:
         tpl = json.load(fh)
-    tpl["module"].update({"id": "Test-Mod", "author": "Tester", "version": "1.2.3.1", "versionCode": 9})
+    tpl["module"].update({"id": "Test-Mod", "name": "Test Module", "author": "Tester",
+                          "version": "1.2.3.1", "versionCode": 9})
     tpl.update({"baked": "0.2.0-rc.1", "baked_seq": 1, "floor": "0.2.0-rc.1", "node_floor": "24.0.0"})
     tpl.pop("recommended", None)
     tpl["layers"] = {"base/node": "REPLACE_ME", "base/dsh-0.2.0-rc.1": "REPLACE_ME"}
@@ -223,6 +224,9 @@ def main():
     check("--check-examples：样例与真源一致时返回 0", rc == 0, "rc=%d err=%s" % (rc, err.strip()[:160]))
     rc, out, err = examples(lambda t, p: t["module"].update({"version": "1.2.3.0"}))
     check("--check-examples：模板的 module.version 漂了 -> 1", rc == 1 and "module.version" in err,
+          "rc=%d err=%s" % (rc, err.strip()[:160]))
+    rc, out, err = examples(lambda t, p: t["module"].update({"name": "Other Name"}))
+    check("--check-examples：模板的 module.name 漂了 -> 1", rc == 1 and "module.name" in err,
           "rc=%d err=%s" % (rc, err.strip()[:160]))
     rc, out, err = examples(lambda t, p: t["layers"].update({"base/dsh-0.9.9": "REPLACE_ME"}))
     check("--check-examples：layers 的键与 baked 不对应 -> 1", rc == 1 and "layers" in err,

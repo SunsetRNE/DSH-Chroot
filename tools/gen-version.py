@@ -248,6 +248,7 @@ def compose_manifest(env, dsh, version, seq, baked, template_path):
 
     module = data.setdefault("module", {})
     module["id"] = env["MODULE_ID"]
+    module["name"] = env["MODULE_NAME"]      # status --json 读它显示模块名（docs/webui.md §5.2）
     module["author"] = env["AUTHOR"]
     module["version"] = version
     module["versionCode"] = int(env["VERSION_CODE"])
@@ -334,6 +335,7 @@ def check_examples(env, dsh, version, seq, baked, template_path, prop_path, modu
     mod = tpl.get("module", {})
     want = [
         ("module.id", mod.get("id"), env["MODULE_ID"]),
+        ("module.name", mod.get("name"), env["MODULE_NAME"]),
         ("module.author", mod.get("author"), env["AUTHOR"]),
         ("module.version", mod.get("version"), version),
         ("module.versionCode", mod.get("versionCode"), int(env["VERSION_CODE"])),

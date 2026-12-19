@@ -2,7 +2,8 @@
 # service.sh —— 壳的**唯一执行者**（ADR-013 决定 A）
 #
 # 动词: boot | start | stop | restart | status | bootstrap [--offline] | install <file> | logs [--tail N] | diag | help
-#         | ssh authorize <公钥文件>
+#         | ssh authorize <公钥文件> | open
+#         | status --json · diag --json（给模块 WebUI：字段见 docs/webui.md §5.2 / §5.3，不含 token）
 # 退出码: 0 成功 · 10 已是当前状态 · 20 停止失败 · 30 payload 缺失/校验失败 · 40 切换失败 · 50 版本闸门拒绝
 #         · 60 运行时未就绪（容器起不来 / dsh 没在超时内报出端口；ADR-029）
 #
@@ -224,6 +225,30 @@ json_bool() { # $1=file $2=key —— 取 true/false（不带引号，json_field
     sed -n "s#.*\"$2\"[[:space:]]*:[[:space:]]*true.*#true#p;s#.*\"$2\"[[:space:]]*:[[:space:]]*false.*#false#p" "$1" 2>/dev/null | head -n1
 }
 
+# ---------- JSON 输出（status --json / diag --json） ----------
+# 纯 shell + awk/tr：status / diag 在层坏掉时也要能用，不能依赖 Node。
+# 字符串按 JSON 转义：\ " 与控制字符；换行变 \n；其余控制字符丢掉（NUL 在 shell 变量里存不下）。
+# 末尾补一个 \037 当哨兵：awk 不会为结尾的换行多出一条空记录，哨兵让它把那个换行补回来。
+# 控制字符交给 tr -d '[:cntrl:]'，**不要写八进制范围**（\000-\010 这种）：
+# 真机的 toybox tr 不认八进制转义的范围，会把范围两端之外的字符一起删掉 ——
+# 实测 `tr -d '\000-\010\013\014\016-\036'` 会把连字符 `-` 也删了（版本号 0.3.0-rc.2 → 0.3.0rc.2）。
+# （2026-12-19 沙箱里用 /system/bin 的工具集跑出来的；CI 的 GNU tr 没这毛病，所以测试要单独覆盖 toybox。）
+JSON_US=$(printf '\037')
+j_str() { # $1 -> 带双引号的 JSON 字符串
+    printf '"%s"' "$(printf '%s\037' "${1-}" | LC_ALL=C awk '
+        BEGIN { RS = "\n"; ORS = "" }
+        { if (NR > 1) print "\\n"; gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); gsub(/\r/, "\\r"); print }' | tr -d '[:cntrl:]')"
+}
+j_tok() { # 只含安全字符的记号（版本号 / 哈希 / 枚举）直接加引号，含别的字符就退回完整转义
+    case ${1-} in *[!0-9A-Za-z._+:-]*) j_str "$1" ;; *) printf '"%s"' "$1" ;; esac
+}
+j_num() { # $1 -> JSON 数字；不是纯数字就 null（去掉前导零，避免 010 这种非法 JSON）
+    case ${1-} in ''|*[!0-9]*) printf 'null' ;; 0*) printf '0' ;; *) printf '%s' "${1#"${1%%[1-9]*}"}" ;; esac
+}
+j_bool() { if [ "${1-}" = "1" ]; then printf 'true'; else printf 'false'; fi; }
+j_str_or_null() { if [ -n "${1-}" ]; then j_str "$1"; else printf 'null'; fi; }
+mark_err() { printf 'DSH_SERVICE_%s\n' "$*" >&2; }   # JSON 模式下标记走 stderr，stdout 保持纯 JSON
+
 first_match() { # $1=glob -> 第一个真实存在的文件
     for _f in $1; do
         if [ -f "$_f" ]; then printf '%s\n' "$_f"; return 0; fi
@@ -326,40 +351,49 @@ node_gate_state() {
 }
 
 # 只读版（给 status）：不切指针、不启动，只回答"现在这一层允不允许跑"
-version_state() {
-    if [ -z "$MANIFEST_FILE" ]; then echo "manifest-missing"; return 0; fi
-    if [ -z "$GATE_LIB" ]; then echo "library-missing"; return 0; fi
+# 版本闸门的只读判定：结论放变量（status / diag / --json 共用），version_state 再拼成那一行。
+version_collect() {
+    VS_KIND=""; VS_VERDICT=""; VS_REASON=""; VS_INSTALLED=""; VS_FLOOR=""; VS_BAKED=""; VS_SAFE=""
+    VS_NODE=""; VS_NODE_STATE=""; VS_NOTE=""
+    if [ -z "$MANIFEST_FILE" ]; then VS_KIND="manifest-missing"; return 0; fi
+    if [ -z "$GATE_LIB" ]; then VS_KIND="library-missing"; return 0; fi
     _vs_layer=$(active_layer) || _vs_layer=""
-    _vs_floor=$(json_field "$MANIFEST_FILE" floor)
-    _vs_baked=$(json_field "$MANIFEST_FILE" baked)
-    _vs_installed=$(json_field "$(dsh_dir_of "$_vs_layer")/.layer" version)
+    VS_FLOOR=$(json_field "$MANIFEST_FILE" floor)
+    VS_BAKED=$(json_field "$MANIFEST_FILE" baked)
+    VS_INSTALLED=$(json_field "$(dsh_dir_of "$_vs_layer")/.layer" version)
     gate_load
-    semver_decide "$_vs_installed" "$_vs_floor" "$_vs_baked"
+    semver_decide "$VS_INSTALLED" "$VS_FLOOR" "$VS_BAKED"
     node_gate_state
-    _vs_note="node=${NG_VER:-空}"
+    VS_VERDICT=$SEMVER_VERDICT; VS_REASON=$SEMVER_REASON; VS_SAFE=$SEMVER_SAFE_MODE
+    VS_NODE=${NG_VER:-}; VS_NODE_STATE=${NG_STATE:-}
+    VS_NOTE="node=${NG_VER:-空}"
     case $NG_STATE in
-        no-floor) _vs_note="node=${NG_VER:-空}（manifest 没有 node_floor）" ;;
+        no-floor) VS_NOTE="node=${NG_VER:-空}（manifest 没有 node_floor）" ;;
         below-floor|invalid|invalid-floor)
             # Node 层过不了 floor：start 会拒绝，status / diag 也要照实说
-            _vs_note=$NG_NOTE
+            VS_NOTE=$NG_NOTE
             # DSH 自己已经被拒时先报 DSH 的原因（start 也是先过 DSH 闸门）；DSH 放行才轮到 Node
             if [ "$SEMVER_VERDICT" = "ok" ]; then
-                SEMVER_VERDICT=deny; SEMVER_REASON=node-below-floor
+                VS_VERDICT=deny; VS_REASON=node-below-floor
             fi ;;
     esac
-    if [ "$SEMVER_VERDICT" = "ok" ] && [ "$SEMVER_SAFE_MODE" = "1" ]; then
-        # 与 start 同一套处置：安全模式没实现，非 rc 预发布要么被拒、要么是用户显式放行
+}
+
+version_state() {
+    version_collect
+    if [ -n "$VS_KIND" ]; then echo "$VS_KIND"; return 0; fi
+    if [ "$VS_VERDICT" = "ok" ] && [ "$VS_SAFE" = "1" ]; then
         if alpha_allowed; then
             printf 'ok (%s) · installed=%s floor=%s baked=%s · 非 rc 预发布已显式放行，安全模式未实现 · %s' \
-                "$SEMVER_REASON" "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}" "$_vs_note"
+                "$VS_REASON" "${VS_INSTALLED:-空}" "${VS_FLOOR:-?}" "${VS_BAKED:-?}" "$VS_NOTE"
         else
             printf 'deny (alpha-needs-safe-mode) · installed=%s floor=%s baked=%s · 非 rc 预发布：安全模式未实现，start 会拒绝 · %s' \
-                "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}" "$_vs_note"
+                "${VS_INSTALLED:-空}" "${VS_FLOOR:-?}" "${VS_BAKED:-?}" "$VS_NOTE"
         fi
         return 0
     fi
     printf '%s (%s) · installed=%s floor=%s baked=%s safemode=%s · %s' \
-        "$SEMVER_VERDICT" "$SEMVER_REASON" "${_vs_installed:-空}" "${_vs_floor:-?}" "${_vs_baked:-?}" "$SEMVER_SAFE_MODE" "$_vs_note"
+        "$VS_VERDICT" "$VS_REASON" "${VS_INSTALLED:-空}" "${VS_FLOOR:-?}" "${VS_BAKED:-?}" "$VS_SAFE" "$VS_NOTE"
 }
 
 # ---------- 运行时适配层（换容器实现只改这两个函数） ----------
@@ -1183,6 +1217,118 @@ do_status() {
     mark "STATUS ok"; return 0
 }
 
+# status --json：与文本版同一批事实，字段见 docs/webui.md §5.2。不含 token。
+do_status_json() {
+    _mf=${MANIFEST_FILE:-}
+    _mod=null
+    if [ -n "$_mf" ]; then
+        _mod="{\"id\":$(j_str "$(json_field "$_mf" id)"),\"name\":$(j_str "$(json_field "$_mf" name)"),\"version\":$(j_str "$(json_field "$_mf" version)"),\"versionCode\":$(j_num "$(json_num "$_mf" versionCode)")}"
+    fi
+    _layer=$(active_layer) || _layer=""
+    if [ -z "$_layer" ]; then
+        if _raw=$(active_raw) && [ -n "$_raw" ]; then _layer=$_raw; _lstate=invalid; else _lstate=none; fi
+    elif layer_ok "$_layer"; then _lstate=ok; else _lstate=missing; fi
+    if node_ok; then _nstate=ok; else _nstate=missing; fi
+    _alive=0; _pid=""; if pid_alive; then _alive=1; _pid=$(pid_of); fi
+    _hasjson=0; [ -f "$RUN_DIR/dsh.json" ] && _hasjson=1
+    _rt_act=""; [ "$_hasjson" = 1 ] && _rt_act=$(runtime_actual 2>/dev/null)
+    _stale=0; [ "$_hasjson" = 1 ] && [ "$_alive" = 0 ] && _stale=1
+    _port=""; [ "$_alive" = 1 ] && _port=$(json_num "$RUN_DIR/dsh.json" port)
+    _started=""; [ "$_hasjson" = 1 ] && _started=$(json_field "$RUN_DIR/dsh.json" started_at)
+    _wse=0; [ -d "$DSH_WS_HOST" ] && _wse=1
+    rt_runtime_opts
+    _sshstate=missing; _sshpid=""
+    if ssh_ok; then
+        if sshd_ours; then _sshstate=running; _sshpid=$(cat "$SSHD_PID_FILE" 2>/dev/null); else _sshstate=stopped; fi
+    fi
+    _sshport=""; [ "$_sshstate" != missing ] && _sshport=$RT_SSH_PORT
+    _brok=0; bridge_ok && _brok=1
+    _lrw=0; [ -f "$RUN_DIR/layers-rw" ] && _lrw=1
+    version_collect
+
+    # 已授权公钥：类型 + 注释 + base64 末 12 位（不整把吐）
+    _keys=""
+    if [ -f "$SSH_STATE_DIR/authorized_keys" ]; then
+        _keys=$(while IFS=' 	' read -r _kt _kb _kc; do
+            case $_kt in ''|'#'*) continue ;; esac
+            printf '{"type":%s,"comment":%s,"id":%s},' "$(j_tok "$_kt")" "$(j_str "$_kc")" "$(j_tok "$(printf '%s' "$_kb" | tail -c 12)")"
+        done <"$SSH_STATE_DIR/authorized_keys")
+    fi
+    # 壳没登记的挂载（相对 rootfs）
+    _rf=$(rt_container_rootfs)
+    _fm=$(rt_foreign_mounts "$_rf" | while IFS= read -r _m; do
+        [ -n "$_m" ] || continue
+        printf '%s,' "$(j_str "${_m#"$_rf"}")"
+    done)
+    # 四层
+    _active=$(active_raw 2>/dev/null) || _active=""
+    _lj=""
+    for _pair in "node node" "dsh dsh-${_active}" "ssh ssh" "bridge bridge"; do
+        _kind=${_pair%% *}; _ldir=${_pair#* }
+        _lver=""; _lsha=""; _lst=missing; _lpin=""; _lmatch=null
+        if [ -f "$BASE_DIR/$_ldir/.layer" ]; then
+            _lst=ok
+            _lver=$(json_field "$BASE_DIR/$_ldir/.layer" version)
+            _lsha=$(json_field "$BASE_DIR/$_ldir/.layer" sha256)
+            if [ -n "$_mf" ]; then _lpin=$(json_field "$_mf" "base/$_ldir"); fi
+            if [ -n "$_lpin" ]; then
+                if [ "$_lpin" = "$_lsha" ]; then _lmatch=true; else _lmatch=false; fi
+            fi
+        fi
+        _lj="$_lj{\"kind\":\"$_kind\",\"dir\":$(j_str "$_ldir"),\"state\":\"$_lst\",\"version\":$(j_str_or_null "$_lver"),\"sha256\":$(j_str_or_null "$_lsha"),\"pinned\":$(j_str_or_null "$_lpin"),\"match\":$_lmatch},"
+    done
+    # inbox
+    _ib=""
+    for _f in "$INBOX_DIR"/*; do
+        [ -f "$_f" ] || continue
+        _fs=$(stat -c '%s' "$_f" 2>/dev/null) || _fs=""
+        _fm2=$(stat -c '%y' "$_f" 2>/dev/null | cut -c1-16) || _fm2=""
+        _ib="$_ib{\"name\":$(j_str "${_f##*/}"),\"size\":$(j_num "$_fs"),\"mtime\":$(j_str "$_fm2")},"
+    done
+
+    # 缺值一律 null（不拿空串冒充）：module / manifest / layer.name / active / layers[].version|sha256|pinned
+    printf '{"schema":1,"module":%s,"root":%s,' "$_mod" "$(j_str "$DSH_ROOT")"
+    printf '"node":{"state":"%s"},"layer":{"name":%s,"state":"%s"},"manifest":%s,' \
+        "$_nstate" "$(j_str_or_null "$_layer")" "$_lstate" "$(j_str_or_null "$_mf")"
+    # kind：manifest / 闸门库缺失时 verdict 为空，页面按 kind 显示「判不了」
+    printf '"version":{"kind":%s,"verdict":"%s","reason":%s,"installed":%s,"floor":%s,"baked":%s,"safeMode":%s,"node":%s,"nodeState":"%s","note":%s},' \
+        "$(j_str "$VS_KIND")" "$VS_VERDICT" "$(j_tok "$VS_REASON")" "$(j_tok "$VS_INSTALLED")" "$(j_tok "$VS_FLOOR")" "$(j_tok "$VS_BAKED")" "$(j_bool "$VS_SAFE")" "$(j_tok "$VS_NODE")" "$VS_NODE_STATE" "$(j_str "$VS_NOTE")"
+    printf '"dsh":{"running":%s,"pid":%s},"runtime":{"configured":%s,"actual":%s,"stale":%s},' \
+        "$(j_bool "$_alive")" "$(j_num "$_pid")" "$(j_tok "$DSH_RUNTIME")" "$(j_str_or_null "$_rt_act")" "$(j_bool "$_stale")"
+    printf '"workspace":{"exists":%s,"host":%s,"container":%s},' \
+        "$(j_bool "$_wse")" "$(j_str "$DSH_WS_HOST")" "$(j_str "$RT_WS_IN")"
+    printf '"ssh":{"state":"%s","pid":%s,"port":%s,"keys":[%s]},' \
+        "$_sshstate" "$(j_num "$_sshpid")" "$(j_num "$_sshport")" "${_keys%,}"
+    printf '"bridge":{"installed":%s},"layersRw":%s,"foreignMounts":[%s],' \
+        "$(j_bool "$_brok")" "$(j_bool "$_lrw")" "${_fm%,}"
+    printf '"port":%s,"dshJsonStale":%s,"startedAt":%s,"bootstrap":%s,"mode":"local","active":%s,' \
+        "$(j_num "$_port")" "$(j_bool "$_stale")" "$(j_str_or_null "$_started")" "$(j_tok "$(boot_state)")" "$(j_str_or_null "$_active")"
+    printf '"layers":[%s],"inbox":[%s]}\n' "${_lj%,}" "${_ib%,}"
+    mark_err "STATUS ok"
+    return 0
+}
+
+# open：把 DSH 网页交给浏览器。暂行不带任何凭据（docs/webui.md §7.1 方案甲）：
+# 浏览器有登录 cookie 就直接进，没有就停在 DSH 自己的「连接到此 Host」页。
+do_open() {
+    if [ ! -f "$RUN_DIR/dsh.json" ]; then
+        log "open: DSH 没在运行（run/dsh.json 不在）"; mark "OPEN not-running"; return 60
+    fi
+    if ! pid_alive; then
+        log "open: run/dsh.json 是旧记录，进程没在跑"; mark "OPEN stale"; return 60
+    fi
+    _op_port=$(json_num "$RUN_DIR/dsh.json" port)
+    case $_op_port in ''|*[!0-9]*|0) log "open: run/dsh.json 里没有可用的 port"; mark "OPEN bad-port"; return 30 ;; esac
+    _op_url="http://127.0.0.1:$_op_port/"
+    if ! command -v am >/dev/null 2>&1; then
+        log "open: 找不到 am（不是 Android？）"; mark "OPEN no-am"; return 60
+    fi
+    if ! am start --user 0 -a android.intent.action.VIEW -d "$_op_url" >/dev/null 2>&1; then
+        log "open: am start 失败（没有应用能打开 $_op_url？）"; mark "OPEN am-failed"; return 60
+    fi
+    log "open: 已交给浏览器 $_op_url"; mark "OPEN ok"; return 0
+}
+
 promote_layer() { # $1=staging $2=target
     _stage=$1; _tgt=$2
     if [ "$DSH_FAULT" = "switch" ]; then
@@ -1668,7 +1814,10 @@ do_logs() {
 # ---------- diag：把「证据 → 结论」搬到设备侧（ADR-030） ----------
 # 退出码: 0 没发现已知问题 / 1 命中了已知问题 / 2 无法判读（缺 lib/errors.sh）
 # 纪律: 只读 —— 不改任何状态、不起进程、不 mount/umount。
+# --json：同一批证据与结论，输出一个对象（字段见 docs/webui.md §5.3）；标记行走 stderr，stdout 保持纯 JSON。
 DIAG_HIT=""
+DIAG_JSON=0
+DIAG_EV=""
 
 diag_add() {
     case " $DIAG_HIT " in
@@ -1684,108 +1833,169 @@ diag_has() {
     return 1
 }
 
+# 一条证据：文本模式打一行（与旧版逐字相同）；JSON 模式攒成数组的一段
+diag_ev() { # $1=键 $2=ok|bad|na $3=文本
+    if [ "$DIAG_JSON" = 1 ]; then
+        DIAG_EV="$DIAG_EV{\"key\":\"$1\",\"mark\":\"$2\",\"text\":$(j_str "$3")},"
+        return 0
+    fi
+    case $2 in
+        ok) _dm='✓' ;;
+        bad) _dm='✗' ;;
+        *) _dm='-' ;;
+    esac
+    printf '%-9s : %s %s\n' "$1" "$_dm" "$3"
+}
+
+# 无法判读（退出码 2）。JSON 模式输出 {"schema":1,"error":…}，标记走 stderr
+diag_fail() { # $1=标记后缀 $2=文本
+    if [ "$DIAG_JSON" = 1 ]; then
+        printf '{"schema":1,"error":%s}\n' "$(j_str "$2")"
+        mark_err "DIAG $1"
+    else
+        say "$2"
+        mark "DIAG $1"
+    fi
+    return 2
+}
+
+# diag --json 的收尾：命中与签名各攒一段，输出一个对象
+diag_json_out() { # $1=rootfs
+    _hits=""; _sigs=""; _note="没发现已知故障（表里任何一条都没命中）。"
+    if [ -n "$DIAG_HIT" ]; then
+        _note="（只列命中的签名；一条都没列 = 这些证据的组合还没登记，按「自证」逐条确认，别猜）"
+        _hits=$(emit_errors | while IFS='|' read -r _c _l _st _t _exp _fix _probe; do
+            [ -n "$_c" ] || continue
+            diag_has "$_c" || continue
+            printf '{"code":%s,"layer":%s,"status":%s,"title":%s,"fix":%s,"probe":%s,"expect":%s},' \
+                "$(j_tok "$_c")" "$(j_tok "$_l")" "$(j_tok "$_st")" \
+                "$(j_str "$_t")" "$(j_str "$_fix")" "$(j_str "$_probe")" "$(j_str "$_exp")"
+        done)
+        _sigs=$(emit_signatures | while IFS='|' read -r _sid _when _vd _nx; do
+            [ -n "$_sid" ] || continue
+            _miss=""
+            for _c in $_when; do
+                diag_has "$_c" || _miss=1
+            done
+            [ -n "$_miss" ] && continue
+            printf '{"id":%s,"verdict":%s,"next":%s},' "$(j_tok "$_sid")" "$(j_str "$_vd")" "$(j_str "$_nx")"
+        done)
+    fi
+    _dj_act=$(runtime_actual 2>/dev/null) || _dj_act=""
+    _dj_stale=0
+    if [ -n "$_dj_act" ] && ! pid_alive; then _dj_stale=1; fi
+    printf '{"schema":1,"subject":{"root":%s,"rootfs":%s,"runtime":{"configured":%s,"actual":%s,"stale":%s}},' \
+        "$(j_str "$DSH_ROOT")" "$(j_str "$1")" "$(j_tok "$DSH_RUNTIME")" "$(j_str_or_null "$_dj_act")" "$(j_bool "$_dj_stale")"
+    printf '"evidence":[%s],"hits":[%s],"signatures":[%s],"clean":%s,"note":%s}\n' \
+        "${DIAG_EV%,}" "${_hits%,}" "${_sigs%,}" "$([ -z "$DIAG_HIT" ] && echo true || echo false)" "$(j_str "$_note")"
+    if [ -z "$DIAG_HIT" ]; then
+        mark_err "DIAG clean"; return 0
+    fi
+    mark_err "DIAG hit"; return 1
+}
+
 do_diag() {
     _lib=""
     for _cand in "$SELF_DIR/lib/errors.sh" "$DSH_ROOT/lib/errors.sh"; do
         [ -f "$_cand" ] && { _lib=$_cand; break; }
     done
     if [ -z "$_lib" ]; then
-        say "diag: 找不到 lib/errors.sh（模块装坏了？）"
-        mark "DIAG no-table"
+        diag_fail no-table "diag: 找不到 lib/errors.sh（模块装坏了？）"
         return 2
     fi
     . "$_lib"
     if ! command -v emit_errors >/dev/null 2>&1; then
-        say "diag: lib/errors.sh 是旧格式（没有 emit_errors）——重新生成"
-        mark "DIAG no-table"
+        diag_fail no-table "diag: lib/errors.sh 是旧格式（没有 emit_errors）——重新生成"
         return 2
     fi
 
     DIAG_HIT=""
+    DIAG_EV=""
     _rf=$(rt_container_rootfs)
-    echo "== 被测对象 =="
-    printf 'root      : %s\n' "$DSH_ROOT"
-    printf 'rootfs    : %s\n' "$_rf"
-    print_runtime_line
-    echo
-    echo "== 证据 =="
+    if [ "$DIAG_JSON" != 1 ]; then
+        echo "== 被测对象 =="
+        printf 'root      : %s\n' "$DSH_ROOT"
+        printf 'rootfs    : %s\n' "$_rf"
+        print_runtime_line
+        echo
+        echo "== 证据 =="
+    fi
 
     # 1) payload / 层就绪  → E-L3S-PAY-001
     _al=$(active_layer) || _al=""
     if [ -z "$_al" ]; then
         diag_add E-L3S-PAY-001
-        printf 'payload   : ✗ active 为空（从未 bootstrap）\n'
+        diag_ev payload bad "active 为空（从未 bootstrap）"
     elif ! layer_ok "$_al"; then
         diag_add E-L3S-PAY-001
-        printf 'payload   : ✗ 层 %s 不完整（缺目录或 .layer）\n' "$_al"
+        diag_ev payload bad "层 $_al 不完整（缺目录或 .layer）"
     elif ! node_ok; then
         diag_add E-L3S-PAY-001
-        printf 'payload   : ✗ Node 层 base/node 不完整\n'
+        diag_ev payload bad "Node 层 base/node 不完整"
     else
-        printf 'payload   : ✓ node + layer %s\n' "$_al"
+        diag_ev payload ok "node + layer $_al"
     fi
 
     if [ ! -d "$_rf" ]; then
         diag_add E-L1C-DEV-001
-        printf 'dev/null  : ✗ rootfs 不存在（%s）\n' "$_rf"
+        diag_ev dev/null bad "rootfs 不存在（$_rf）"
     elif pid_alive; then
         # 2) /dev 可信  → E-L1C-DEV-001（只在容器跑着时判，见下面的 else）
         if [ -c "$_rf/dev/null" ]; then
-            printf 'dev/null  : ✓ 字符设备\n'
+            diag_ev dev/null ok "字符设备"
         elif [ ! -e "$_rf/dev/null" ]; then
             diag_add E-L1C-DEV-001
-            printf 'dev/null  : ✗ 不存在（rootfs 的 /dev 是空的）—— 哈希再对，功能也是死的\n'
+            diag_ev dev/null bad "不存在（rootfs 的 /dev 是空的）—— 哈希再对，功能也是死的"
         else
             diag_add E-L1C-DEV-001
             _dn_size=$(wc -c <"$_rf/dev/null" 2>/dev/null | tr -d ' ')
-            printf 'dev/null  : ✗ 是 %s、%s 字节，不是字符设备 —— 哈希再对，功能也是死的\n' \
-                "$(ls -ld "$_rf/dev/null" 2>/dev/null | cut -d' ' -f1)" "${_dn_size:-?}"
+            diag_ev dev/null bad "是 $(ls -ld "$_rf/dev/null" 2>/dev/null | cut -d' ' -f1)、${_dn_size:-?} 字节，不是字符设备 —— 哈希再对，功能也是死的"
         fi
 
         # 3) devpts  → E-L1C-PTY-001
         if grep -q " $_rf/dev/pts " "$MOUNTS_FILE" 2>/dev/null; then
-            printf 'devpts    : ✓ 已挂载\n'
+            diag_ev devpts ok "已挂载"
         elif [ -d "$_rf/dev/pts" ] && [ -c "$_rf/dev/ptmx" ]; then
-            printf 'devpts    : - 目录与 ptmx 都在，但未见挂载（容器没起时正常）\n'
+            diag_ev devpts na "目录与 ptmx 都在，但未见挂载（容器没起时正常）"
         else
             diag_add E-L1C-PTY-001
-            printf 'devpts    : ✗ 缺 /dev/pts 或 /dev/ptmx（PTY 会报 out of pty devices）\n'
+            diag_ev devpts bad "缺 /dev/pts 或 /dev/ptmx（PTY 会报 out of pty devices）"
         fi
 
     else
         # 停机：/dev 与 devpts 都是 rt_mounts_up 每次启动重建的（tmpfs + mknod + devpts），
         # 磁盘上看到的是 tarball 自带的普通文件，不代表运行时的状态 —— 这时判故障是误报（审计 #15）。
-        printf 'dev/null  : - 容器没起（/dev 每次启动重建，停机时不判）\n'
-        printf 'devpts    : - 容器没起（devpts 每次启动挂载，停机时不判）\n'
+        diag_ev dev/null na "容器没起（/dev 每次启动重建，停机时不判）"
+        diag_ev devpts na "容器没起（devpts 每次启动挂载，停机时不判）"
     fi
 
     if [ -d "$_rf" ]; then
         # 4) 层只读  → E-L1C-MNT-001（宿主侧的挂载事实，停机时也成立）
         if grep -q " $_rf$RT_DSH " "$MOUNTS_FILE" 2>/dev/null; then
             if rt_is_ro "$_rf$RT_DSH"; then
-                printf 'layers    : ✓ current 是 ro\n'
+                diag_ev layers ok "current 是 ro"
             else
                 diag_add E-L1C-MNT-001
-                printf 'layers    : ✗ current 是 rw（完整性保护缺失）\n'
+                diag_ev layers bad "current 是 rw（完整性保护缺失）"
             fi
         else
-            printf 'layers    : - current 未挂载（容器没起时正常）\n'
+            diag_ev layers na "current 未挂载（容器没起时正常）"
         fi
     fi
 
     # 4b) 壳没登记的挂载 → E-L1C-MNT-002
     if _fsum=$(rt_foreign_summary "$_rf"); then
         diag_add E-L1C-MNT-002
-        printf 'mounts    : ✗ rootfs 下有 %s 壳没登记的挂载\n' "$_fsum"
+        diag_ev mounts bad "rootfs 下有 $_fsum 壳没登记的挂载"
     else
-        printf 'mounts    : ✓ 没有壳没登记的挂载\n'
+        diag_ev mounts ok "没有壳没登记的挂载"
     fi
 
     # 5) 版本闸门  → E-L3S-VER-001
     _vs=$(version_state 2>/dev/null || echo "-")
     case $_vs in
-        ok*) printf 'version   : ✓ %s\n' "$_vs" ;;
-        *) diag_add E-L3S-VER-001; printf 'version   : ✗ %s\n' "$_vs" ;;
+        ok*) diag_ev version ok "$_vs" ;;
+        *) diag_add E-L3S-VER-001; diag_ev version bad "$_vs" ;;
     esac
 
     # 6) 端口 / 运行态  → E-L2D-PORT-001
@@ -1795,18 +2005,23 @@ do_diag() {
             # 容器崩了 / 被杀了：dsh.json 是上次留下的，端口上什么都没有。
             # 旧实现只看「能不能读出数字」→ 死掉的容器照样全绿。
             diag_add E-L2D-PORT-001
-            printf 'port      : ✗ run/dsh.json 在（port %s）但进程没了 —— 是上次运行留下的旧记录\n' "${_pt:-?}"
+            diag_ev port bad "run/dsh.json 在（port ${_pt:-?}）但进程没了 —— 是上次运行留下的旧记录"
         elif [ -z "$_pt" ]; then
             diag_add E-L2D-PORT-001
-            printf 'port      : ✗ run/dsh.json 里没有 port\n'
+            diag_ev port bad "run/dsh.json 里没有 port"
         else
-            printf 'port      : ✓ %s\n' "$_pt"
+            diag_ev port ok "$_pt"
         fi
     elif pid_alive; then
         diag_add E-L2D-PORT-001
-        printf 'port      : ✗ 进程在（pid %s）却没有 run/dsh.json\n' "$(pid_of)"
+        diag_ev port bad "进程在（pid $(pid_of)）却没有 run/dsh.json"
     else
-        printf 'port      : - 未运行（没在跑就不算故障）\n'
+        diag_ev port na "未运行（没在跑就不算故障）"
+    fi
+
+    if [ "$DIAG_JSON" = 1 ]; then
+        diag_json_out "$_rf"
+        return $?
     fi
     echo
 
@@ -1920,8 +2135,20 @@ main() {
             do_stop >/dev/null 2>&1; _rc=$?
             [ "$_rc" -eq 20 ] && { log "restart 中止：停不掉"; return 20; }
             do_start ;;
-        status) do_status ;;
-        diag) do_diag ;;
+        # 下面 $1 / $2 是动词**之后**的参数（进 case 前已经 shift 掉动词）
+        status)
+            if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--json" ]; }; then
+                say "status: 不认这个参数: ${2:-$1}"; mark "STATUS bad-arg"; return 2
+            fi
+            if [ "${1-}" = "--json" ]; then do_status_json; else do_status; fi ;;
+        diag)
+            if [ "${1-}" = "--json" ]; then DIAG_JSON=1; fi
+            if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--json" ]; }; then
+                diag_fail bad-arg "diag: 不认这个参数: ${2:-$1}"
+            else
+                do_diag
+            fi ;;
+        open) do_open ;;
         bootstrap) do_bootstrap "$@" ;;
         install) do_install "$@" ;;
         ssh) do_ssh "$@" ;;

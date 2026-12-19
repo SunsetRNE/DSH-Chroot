@@ -1,0 +1,828 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>DSH Chroot</title>
+<!--
+  DSH Chroot 模块 WebUI（后台管理）。设计与数据约定见 docs/webui.md。
+  · 在 Root 管理器的 WebUI 里打开：走 ksu.exec，命令只有 docs/webui.md §5.1 白名单里的那几种。
+  · 直接用浏览器打开：没有 ksu.exec → 只显示提示，不读任何东西、不回退示例数据。
+  · 仓库预览：design/webui/index.html（跳转到这里并带 ?mock；示例数据在 design/webui/mock.js）。
+  单文件、无外链、不联网。样式记号取自 DSH 的「连接到此 Host」拦截页；顶栏照浏览器导航栏。
+-->
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:#fafafa;--fg:#222;--muted:rgba(34,34,34,.72);--faint:#adb2b8;--card:#fff;--line:rgba(34,34,34,.16);
+  --field:#fafafa;--btn:#222;--btn-fg:#fff;--btn-hover:#3c3c3d;--soft:#f5f5f5;--soft-hover:#e9e9e9;
+  --focus:#4176e6;--danger:#ec1313;--danger-fg:#a10c0c;--danger-line:#f5b5b5;--danger-bg:#fff3f3;
+  --ok:#1a7f37;--warn:#9a6700;--pill:#eaeaea;--pill-hover:#e2e2e2;--scrim:rgba(0,0,0,.32);
+  --font:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Hiragino Sans GB','Microsoft YaHei','Helvetica Neue',Helvetica,Arial,sans-serif;
+  --mono:ui-monospace,'SF Mono',Menlo,Consolas,'Roboto Mono','Noto Sans Mono',monospace;
+  --col:360px;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#171717;--fg:#eee;--muted:rgba(238,238,238,.72);--faint:#81858c;--card:#232324;--line:rgba(238,238,238,.16);
+  --field:#1b1b1c;--btn:#eee;--btn-fg:#222;--btn-hover:#d4d4d4;--soft:#2a2a2b;--soft-hover:#333334;
+  --focus:#7aaaff;--danger:#f25a5a;--danger-fg:#ffb3b3;--danger-line:#8c3030;--danger-bg:#381e1e;
+  --ok:#3fb950;--warn:#d29922;--pill:#2a2a2b;--pill-hover:#333334;--scrim:rgba(0,0,0,.55);
+}}
+:root[data-theme="dark"]{
+  --bg:#171717;--fg:#eee;--muted:rgba(238,238,238,.72);--faint:#81858c;--card:#232324;--line:rgba(238,238,238,.16);
+  --field:#1b1b1c;--btn:#eee;--btn-fg:#222;--btn-hover:#d4d4d4;--soft:#2a2a2b;--soft-hover:#333334;
+  --focus:#7aaaff;--danger:#f25a5a;--danger-fg:#ffb3b3;--danger-line:#8c3030;--danger-bg:#381e1e;
+  --ok:#3fb950;--warn:#d29922;--pill:#2a2a2b;--pill-hover:#333334;--scrim:rgba(0,0,0,.55);
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;min-height:100dvh;background:var(--bg);color:var(--fg);font:14px/1.5 var(--font);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+[hidden]{display:none!important}
+.nomanager .navbtn,.nomanager .pill-reload{display:none}
+
+/* ── 顶栏：地址栏胶囊 + 房子 + 标签页计数 + 菜单 ── */
+.bar{position:sticky;top:0;z-index:20;background:var(--bg)}
+.bar::after{content:"";position:absolute;left:0;right:0;bottom:0;height:.5px;background:var(--line);opacity:0;transition:opacity .15s}
+.bar.scrolled::after{opacity:1}
+.bar-in{display:flex;align-items:center;height:60px;max-width:calc(var(--col) + 32px);margin:0 auto;padding:0 16px}
+.pill{flex:1 1 auto;min-width:0;height:42px;display:flex;align-items:center;border-radius:21px;background:var(--pill)}
+.pill-main{flex:1 1 auto;min-width:0;height:100%;display:flex;align-items:center;gap:10px;padding:0 4px 0 14px;border:0;border-radius:21px 0 0 21px;background:none;text-align:left;font-size:16px}
+.pill-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pill-reload{flex:0 0 42px;height:100%;display:grid;place-items:center;border:0;border-radius:0 21px 21px 0;background:none}
+.pill-input{flex:1 1 auto;min-width:0;height:100%;padding:0 16px;border:0;border-radius:21px;background:none;outline:none;font-size:16px}
+.pill-input::placeholder{color:var(--faint);opacity:1}
+.navbtn{flex:0 0 40px;height:42px;margin-left:8px;display:grid;place-items:center;border:0;border-radius:21px;background:none}
+#menuBtn{margin-left:28px}
+.ico{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tabcount{min-width:22px;height:22px;padding:0 5px;display:grid;place-items:center;border:1.8px solid currentColor;border-radius:6px;font-size:12px;line-height:1;font-weight:500}
+.pill-cancel{flex:0 0 auto;height:42px;margin-left:8px;padding:0 8px;border:0;background:none;color:var(--muted)}
+.bar.searching .pill-main,.bar.searching .pill-reload,.bar.searching .navbtn{display:none}
+@media(hover:hover){.pill-main:hover,.pill-reload:hover{background:var(--pill-hover)}.navbtn:hover{background:var(--soft)}}
+
+/* ── 页面：一栏 + 白卡片 ── */
+.page{padding:8px max(16px,env(safe-area-inset-right)) max(40px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+.col{max-width:var(--col);margin:0 auto;display:flex;flex-direction:column;gap:24px}
+.head{display:flex;flex-direction:column;gap:4px;padding:8px 2px 0}
+.head h1{margin:0;font-size:20px;line-height:1.3;font-weight:500}
+.head p{margin:0;color:var(--muted)}
+.card{display:flex;flex-direction:column;gap:12px;min-width:0;padding:24px;border:.5px solid var(--line);border-radius:12px;background:var(--card)}
+.card h2{margin:0;font-size:15px;line-height:1.5;font-weight:600}
+.card h3{margin:0;font-size:13px;line-height:1.5;font-weight:500;color:var(--muted)}
+.card p{margin:0}
+.hint{color:var(--muted)}
+.card .btn{width:100%}
+.mono{font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
+.tag{display:inline-block;margin-left:6px;padding:0 6px;border:.5px solid var(--line);border-radius:999px;font-size:11px;font-weight:400;color:var(--muted);vertical-align:1px}
+
+/* ── 行：键 + 值 ── */
+.rows{display:flex;flex-direction:column}
+.row{display:flex;align-items:baseline;gap:12px;width:100%;padding:10px 0;border:0;border-top:.5px solid var(--line);background:none;text-align:left}
+.rows>.row:first-child{border-top:0;padding-top:0}
+.rows>.row:last-child{padding-bottom:0}
+.row{position:relative}
+.row>*{position:relative}
+.row .k{flex:0 0 64px;color:var(--muted);white-space:nowrap}
+.row .v{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+.row .go{flex:0 0 auto;color:var(--faint)}
+.row .sub{display:block;margin-top:1px;font-size:12px;line-height:1.4;color:var(--muted)}
+button.row{margin:0 -8px;padding-right:8px;padding-left:8px;width:calc(100% + 16px)}
+button.row::before{content:"";position:absolute;inset:2px 0;border-radius:8px}
+button.row:hover::before,button.row.flash::before{background:var(--soft)}
+
+/* ── 状态点、诊断标记、通知 ── */
+.dot{display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:var(--faint);vertical-align:1px}
+.dot.ok{background:var(--ok)}.dot.bad{background:var(--danger)}.dot.warn{background:var(--warn)}
+.mk{font-weight:600}.mk.ok{color:var(--ok)}.mk.bad{color:var(--danger)}.mk.na{color:var(--faint)}
+.notice{display:flex;flex-direction:column;gap:6px;padding:12px;border:.5px solid var(--line);border-radius:8px;background:var(--soft)}
+.notice[data-state="error"]{color:var(--danger-fg);border-color:var(--danger-line);background:var(--danger-bg)}
+.notice b{font-weight:600}
+.notice p{margin:0;overflow-wrap:anywhere}
+
+/* ── 按钮 ── */
+.btn{min-height:44px;padding:8px 12px;border:0;border-radius:8px;font-weight:500;color:var(--btn-fg);background:var(--btn)}
+.btn.soft{color:var(--fg);background:var(--soft)}
+.btn.danger{color:#fff;background:var(--danger)}
+.btn:disabled{cursor:default;opacity:.45}
+.btn.busy{cursor:wait;opacity:.7}
+@media(hover:hover){.btn:not(:disabled):hover{background:var(--btn-hover)}.btn.soft:not(:disabled):hover{background:var(--soft-hover)}}
+.btn-row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.link{min-height:0;padding:0;border:0;background:none;color:inherit;text-decoration:underline;text-underline-offset:3px}
+.spin{display:inline-block;width:14px;height:14px;margin-right:6px;border:2px solid rgba(128,128,128,.25);border-top-color:currentColor;border-radius:50%;vertical-align:-2px;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.spin{animation:none}}
+
+/* ── 分段、输入框、日志 ── */
+.seg{display:flex;gap:2px;padding:2px;border-radius:9px;background:var(--soft)}
+.seg button{flex:1 1 0;min-width:0;min-height:36px;padding:4px 8px;border:0;border-radius:7px;background:none;color:var(--muted);font-size:13px}
+.seg button[aria-pressed="true"]{background:var(--card);color:var(--fg);box-shadow:0 0 0 .5px var(--line)}
+.field{width:100%;min-height:44px;padding:8px 12px;border:.5px solid var(--line);border-radius:8px;background:var(--field);font-size:16px;line-height:24px;outline:none}
+.field:focus{border-color:var(--focus)}
+.field::placeholder{color:var(--faint);opacity:1}
+textarea.field{min-height:96px;resize:vertical;font:13px/1.5 var(--mono)}
+.log{margin:0;padding:12px;max-height:56vh;overflow:auto;border:.5px solid var(--line);border-radius:8px;background:var(--field);font:12px/1.6 var(--mono);white-space:pre;-webkit-overflow-scrolling:touch}
+.log .hl{border-radius:2px;background:rgba(65,118,230,.2)}
+details.raw summary{cursor:pointer;color:var(--muted);font-size:13px}
+details.raw .log{max-height:40vh;margin-top:8px}
+.hit{display:flex;flex-direction:column;gap:8px;padding:12px;border:.5px solid var(--line);border-radius:8px}
+.hit .code{font:600 13px/1.5 var(--mono)}
+.hit dl{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;margin:0}
+.hit dt{color:var(--muted)}.hit dd{margin:0;overflow-wrap:anywhere}
+.foot{max-width:var(--col);margin:24px auto 0;text-align:center;font-size:12px;color:var(--faint)}
+
+/* ── 弹出层：底部面板、确认框、搜索下拉 ── */
+.scrim{position:fixed;inset:0;z-index:30;background:var(--scrim)}
+.sheet{position:fixed;z-index:31;right:0;bottom:0;left:0;max-width:calc(var(--col) + 32px);max-height:78dvh;margin:0 auto;padding:8px 8px max(16px,env(safe-area-inset-bottom));overflow:auto;background:var(--card);border-radius:16px 16px 0 0;box-shadow:0 -8px 32px rgba(0,0,0,.14);display:flex;flex-direction:column}
+.sheet h3{margin:8px 12px 6px;font-size:13px;font-weight:500;color:var(--muted)}
+.sheet .seg{margin:4px 8px 8px}
+.item{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:8px 12px;border:0;border-radius:8px;background:none;text-align:left;font-size:15px}
+.item .grow{flex:1 1 auto;min-width:0}
+.item small{display:block;font-size:12px;color:var(--muted)}
+.item[aria-current="page"]{background:var(--soft)}
+.item-row{display:flex;align-items:center;gap:4px}
+.item-row .item{flex:1 1 auto;min-width:0}
+.x{flex:0 0 36px;height:36px;display:grid;place-items:center;border:0;border-radius:18px;background:none;color:var(--muted);font-size:18px}
+.sep{height:.5px;margin:6px 12px;background:var(--line)}
+@media(hover:hover){.item:hover,.x:hover{background:var(--soft)}}
+.dialog{position:fixed;z-index:41;top:50%;left:50%;transform:translate(-50%,-50%);display:flex;flex-direction:column;gap:12px;width:min(320px,calc(100vw - 48px));padding:24px;background:var(--card);border-radius:12px;box-shadow:0 16px 48px rgba(0,0,0,.24)}
+.dialog h2{margin:0;font-size:15px;font-weight:600}
+.dialog p{margin:0;color:var(--muted)}
+.dialog .btn-row{grid-template-columns:1fr 1fr}
+.palette{position:fixed;z-index:25;top:60px;right:0;left:0;max-width:calc(var(--col) + 32px);margin:0 auto;padding:0 16px}
+.palette .panel{max-height:62dvh;padding:6px;overflow:auto;background:var(--card);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.14)}
+.palette .empty{padding:16px 12px;color:var(--muted);text-align:center}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></symbol>
+  <symbol id="i-reload" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h16"/></symbol>
+</svg>
+
+<header class="bar" id="bar">
+  <div class="bar-in">
+    <div class="pill">
+      <button class="pill-main" id="pillBtn" type="button" aria-label="搜索页面、状态项或操作">
+        <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
+        <span class="pill-title" id="pillTitle">DSH Chroot</span>
+      </button>
+      <button class="pill-reload" id="reloadBtn" type="button" aria-label="刷新当前页面">
+        <svg class="ico" aria-hidden="true"><use href="#i-reload"/></svg>
+      </button>
+      <input class="pill-input" id="pillInput" type="search" placeholder="搜索页面、状态项或操作" autocomplete="off" hidden>
+    </div>
+    <button class="navbtn" id="homeBtn" type="button" aria-label="回到总览"><svg class="ico" aria-hidden="true"><use href="#i-home"/></svg></button>
+    <button class="navbtn" id="tabsBtn" type="button" aria-label="已打开的页面"><span class="tabcount" id="tabCount">1</span></button>
+    <button class="navbtn" id="menuBtn" type="button" aria-label="菜单"><svg class="ico" aria-hidden="true"><use href="#i-menu"/></svg></button>
+    <button class="pill-cancel" id="pillCancel" type="button" hidden>取消</button>
+  </div>
+</header>
+
+<main class="page" id="view"></main>
+<div class="scrim" id="scrim" hidden></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-label="面板" hidden></div>
+<div class="dialog" id="dialog" role="alertdialog" aria-modal="true" hidden></div>
+<div class="palette" id="palette" hidden></div>
+
+<script>
+(() => {
+'use strict';
+
+/* ═════════ 小工具 ═════════ */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const pad2 = (n) => String(n).padStart(2, '0');
+const stamp = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
+const fmtAgo = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d} 天 ${h} 小时` : h ? `${h} 小时 ${m} 分` : m ? `${m} 分` : `${s} 秒`; };
+const trunc = (s, n) => (String(s).length > n ? String(s).slice(0, n) + '…' : String(s));
+const pick = (re, s, d) => { const m = re.exec(s || ''); return m ? (m[1] ?? m[0]) : d; };
+const jsonOrNull = (t) => { try { return JSON.parse(t); } catch (e) { return null; } };
+
+/* ═════════ 纯函数区（tools/test-webui.py 把这一段原样抽出来在 Node 里单测） ═════════ */
+const DSH = '/data/local/dsh';
+const CTL = DSH + '/dsh-ctl';
+const TAILS = [40, 200, 1000];
+const num = (n) => (typeof n === 'number' && Number.isFinite(n) ? String(n) : '—');
+const fmtSize = (n) => (typeof n !== 'number' ? '—' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B');
+// token 打码：日志里可能出现 DSH 的启动行（?token=…）或带 Authorization 的请求
+const redact = (s) => String(s ?? '')
+  .replace(/([?&]token=)[^&\s"'`]+/gi, '$1•••')
+  .replace(/("token"\s*:\s*")[^"]*(")/gi, '$1•••$2')
+  .replace(/(authorization\s*:\s*bearer\s+)[^\s"'`]+/gi, '$1•••');
+// started_at 是壳用 date 写的「YYYY-MM-DD HH:MM:SS」，本地时区、没有时区后缀 —— 按本地时间解析，别让引擎猜
+function parseWhen(s) {
+  if (!s) return NaN;
+  const m = /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)$/.exec(s);
+  if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+  return Date.parse(s);
+}
+/* ═════════ 日志是文本：去掉 dsh-ctl 的 cgroup 前导行与 DSH_SERVICE_ 标记行 ═════════ */
+function splitOut(text) {
+  const lines = []; let mark = '';
+  for (const l of String(text ?? '').split('\n')) {
+    if (/^cgroup\b/.test(l)) continue;
+    const m = /^DSH_SERVICE_(\S+)\s*(.*)$/.exec(l);
+    if (m) { mark = (m[1] + ' ' + m[2]).trim(); continue; }
+    if (l.trim() !== '' || lines.length) lines.push(l);
+  }
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  return { lines, mark };
+}
+// 白名单（docs/webui.md §5.1）：页面只会拼出这几种命令，拼不出来的直接拒绝，不交给 shell。
+// 公钥临时文件只认页面自己刚登记的那一个（setTmpKey），别的路径一律不认。
+let tmpKey = '';
+const keyFile = (p) => p === tmpKey && new RegExp(`^'${DSH}/run/tmp/webui-key\\.[0-9a-z]+\\.pub'$`).test(p);
+const ALLOW = [
+  [new RegExp(`^${CTL} status --json$`)],
+  [new RegExp(`^${CTL} diag --json$`)],
+  [new RegExp(`^${CTL} logs --tail (?:${TAILS.join('|')})$`)],
+  [new RegExp(`^tail -n (?:${TAILS.join('|')}) ${DSH}/log/(?:ctl|dsh)\\.log$`)],
+  [new RegExp(`^cat ${DSH}/manifest\\.json$`)],
+  [new RegExp(`^${CTL} (?:start|stop|restart|open)$`)],
+  [new RegExp(`^printf '%s' '[A-Za-z0-9+/=]+' \\| base64 -d > ('${DSH}/run/tmp/webui-key\\.[0-9a-z]+\\.pub')$`), true],
+  [new RegExp(`^${CTL} ssh authorize ('${DSH}/run/tmp/webui-key\\.[0-9a-z]+\\.pub')$`), true],
+  [new RegExp(`^rm -f ('${DSH}/run/tmp/webui-key\\.[0-9a-z]+\\.pub')$`), true],
+];
+function allowed(cmd) {
+  for (const [re, key] of ALLOW) {
+    const m = re.exec(cmd);
+    if (m && (!key || keyFile(m[1]))) return true;
+  }
+  return false;
+}
+function setTmpKey(v) { tmpKey = v; }
+/* ═════════ 纯函数区结束 ═════════ */
+
+/* ═════════ 数据源：Root 管理器里走 ksu.exec；仓库预览（?mock）走 design/webui/mock.js ═════════ */
+const REAL = typeof ksu !== 'undefined' && typeof ksu.exec === 'function';
+let MOCK = null;
+
+function ksuExec(cmd) {
+  return new Promise((resolve) => {
+    const cb = 'cb_' + Date.now().toString(36) + '_' + Math.floor(Math.random() * 1e6).toString(36);
+    const done = (r) => { clearTimeout(timer); delete window[cb]; resolve(r); };
+    const timer = setTimeout(() => done({ errno: -1, stdout: '', stderr: '等待 ksu.exec 回调超时（180 秒）' }), 180000);
+    window[cb] = (errno, stdout, stderr) => done({ errno: Number(errno), stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
+    try { ksu.exec(cmd, '{}', cb); } catch (e) { done({ errno: -1, stdout: '', stderr: String((e && e.message) || e) }); }
+  });
+}
+
+// 白名单（docs/webui.md §5.1）：页面只会拼出这几种命令，拼不出来的直接拒绝，不交给 shell。
+// 公钥临时文件只认页面自己刚写过的那一个（tmpKey），别的路径一律不认。
+async function exec(cmd) {
+  if (!allowed(cmd)) return { errno: 127, stdout: '', stderr: `页面拒绝：不在白名单里的命令：${cmd}` };
+  if (REAL) return ksuExec(cmd);
+  if (MOCK) return MOCK.exec(cmd);
+  return { errno: -1, stdout: '', stderr: '不在 Root 管理器的 WebUI 里，没有 ksu.exec' };
+}
+
+
+/* ═════════ 状态 ═════════ */
+const PAGES = {
+  home: { title: 'DSH Chroot', sub: '模块后台管理' },
+  status: { title: '状态', sub: 'dsh-ctl status --json' },
+  diag: { title: '诊断', sub: 'dsh-ctl diag --json' },
+  logs: { title: '日志', sub: '服务 · 审计 · DSH 输出' },
+  layers: { title: '层信息', sub: 'node · dsh · ssh · bridge' },
+  layer: { title: '层详情', sub: '' },
+  ssh: { title: 'SSH', sub: '仅密钥 · 127.0.0.1' },
+  about: { title: '关于', sub: '模块与版本' },
+};
+const TOP = ['home', 'status', 'diag', 'logs', 'layers', 'ssh', 'about'];
+const LAYER_NAME = { node: 'Node', dsh: 'DSH', ssh: 'SSH', bridge: '桥接' };
+const VERB = { start: '启动', stop: '停止', restart: '重启' };
+const EXIT = { 0: '成功', 10: '已是当前状态', 20: '停止失败，还有进程在', 30: 'payload 缺失或校验失败', 40: '换层失败', 50: '版本闸门拒绝启动', 60: '运行时未就绪（容器起不来）' };
+const LOG_TABS = { service: '服务', ctl: '审计', dsh: 'DSH 输出' };
+const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* 存不了就算了 */ } } };
+
+const state = {
+  stack: ['home'], layer: '', flash: '',
+  busy: '', loading: false, notice: null,
+  status: null, statusErr: '', manifest: null,
+  diag: null, diagAt: 0, diagErr: '',
+  logTab: 'service', tail: 40, logFilter: '', logs: null,
+  sshNote: null,
+  theme: store.get('dsh-webui-theme') || 'auto',
+};
+
+const cur = () => state.stack[state.stack.length - 1];
+function applyTheme() { const t = state.theme; if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; }
+
+/* ═════════ 导航：页面栈（标签页计数 = 栈深） ═════════ */
+function syncHash() {
+  const h = '#' + state.stack.map((p) => (p === 'layer' ? 'layer:' + state.layer : p)).join('/');
+  if (location.hash !== h) location.hash = h;
+}
+function go(page, opt = {}) {
+  if (!PAGES[page]) return;
+  if (opt.layer) state.layer = opt.layer;
+  state.flash = opt.flash || '';
+  const i = state.stack.indexOf(page);
+  state.stack = i >= 0 ? state.stack.slice(0, i + 1) : [...state.stack, page];
+  if (!opt.keepNotice) state.notice = null;
+  closeOverlays();
+  window.scrollTo(0, 0);
+  syncHash();
+  render();
+  load(page);
+}
+function back() { if (state.stack.length > 1) { state.stack.pop(); state.flash = ''; window.scrollTo(0, 0); syncHash(); render(); load(cur()); } }
+function goHome() { state.stack = ['home']; state.flash = ''; window.scrollTo(0, 0); syncHash(); render(); load('home'); }
+function refresh() { if (!state.loading) load(cur()); }
+function stackFromHash() {
+  const parts = location.hash.replace(/^#/, '').split('/').filter(Boolean);
+  const stack = ['home'];
+  for (const p of parts) {
+    if (p.startsWith('layer:')) { const name = p.slice(6); if (/^[a-z]+$/.test(name) && stack[stack.length - 1] === 'layers') { state.layer = name; stack.push('layer'); } }
+    else if (TOP.includes(p) && !stack.includes(p)) stack.push(p);
+  }
+  state.stack = stack;
+}
+
+/* ═════════ 读取：status --json 一份就是总览 / 状态 / 层 / SSH 的全部 ═════════ */
+const logCmd = () => (state.logTab === 'service' ? `${CTL} logs --tail ${state.tail}` : `tail -n ${state.tail} ${DSH}/log/${state.logTab}.log`);
+
+async function load(page) {
+  if (!REAL && !MOCK) { render(); return; }
+  state.loading = true;
+  render();
+  try {
+    if (page === 'logs') {
+      state.logs = splitOut((await exec(logCmd())).stdout).lines;
+    } else if (page === 'about') {
+      state.manifest = jsonOrNull((await exec(`cat ${DSH}/manifest.json`)).stdout);
+    } else if (page !== 'diag') {
+      const r = await exec(`${CTL} status --json`);
+      const s = r.errno === 0 ? jsonOrNull(r.stdout) : null;
+      state.status = s && s.schema === 1 ? s : null;
+      state.statusErr = state.status ? '' : `dsh-ctl status --json 没返回可用的 JSON（退出码 ${r.errno}）：${redact((r.stderr || r.stdout).trim().split('\n').slice(-1)[0] || '输出为空')}。模块与 WebUI 的版本可能不一致。`;
+    }
+  } finally {
+    state.loading = false;
+    render();
+  }
+}
+
+/* ═════════ 渲染 ═════════ */
+const dot = (cls) => `<span class="dot ${cls}"></span>`;
+const mk = (cls, ch) => `<span class="mk ${cls}">${ch}</span>`;
+const tag = (t) => `<span class="tag">${esc(t)}</span>`;
+const head = (title, desc) => `<header class="head"><h1>${esc(title)}</h1><p>${desc}</p></header>`;
+const card = (title, inner, hint) => `<section class="card">${title ? `<h2>${esc(title)}</h2>` : ''}${hint ? `<p class="hint">${hint}</p>` : ''}${inner}</section>`;
+const rows = (list) => `<div class="rows">${list.join('')}</div>`;
+const notice = (n) => `<div class="notice"${n.tone === 'error' ? ' data-state="error"' : ''}><p><b>${esc(n.title)}</b></p>${(n.lines || []).map((l) => `<p>${esc(l)}</p>`).join('')}</div>`;
+const raw = (summary, text) => `<details class="raw"><summary>${esc(summary)}</summary><pre class="log">${esc(redact(text))}</pre></details>`;
+const sub = (t) => `<span class="sub">${t}</span>`;
+function row(k, v, o = {}) {
+  const click = o.go || o.act;
+  const attrs = (o.go ? ` data-go="${o.go}"` : '') + (o.act ? ` data-act="${o.act}"` : '') + (o.flash ? ` data-flash="${o.flash}"` : '') + (o.arg ? ` data-arg="${esc(o.arg)}"` : '');
+  return `<${click ? 'button type="button"' : 'div'} class="row${o.hot ? ' flash' : ''}"${attrs}><span class="k">${esc(k)}</span><span class="v">${v}</span>${click ? '<span class="go">›</span>' : ''}</${click ? 'button' : 'div'}>`;
+}
+function btn(act, label, o = {}) {
+  const cls = 'btn' + (o.danger ? ' danger' : o.primary ? '' : ' soft') + (o.busy ? ' busy' : '');
+  return `<button type="button" class="${cls}" data-act="${act}"${o.arg ? ` data-arg="${esc(o.arg)}"` : ''}${o.disabled || o.busy ? ' disabled' : ''}>${o.busy ? `<span class="spin"></span>${esc(o.busyLabel || '执行中…')}` : esc(label)}</button>`;
+}
+const seg = (act, items, current) => `<div class="seg">${items.map(([v, label]) => `<button type="button" data-act="${act}" data-arg="${esc(v)}" aria-pressed="${String(v) === String(current)}">${esc(label)}</button>`).join('')}</div>`;
+const statusFail = (title) => head(title, state.loading ? '读取中…' : '读不到状态') + (state.loading ? '' : notice({ tone: 'error', title: '读不到状态', lines: [state.statusErr] }) + card('', btn('refresh', '重试', { primary: true })));
+
+function runAgo() { const t = state.status && state.status.startedAt ? parseWhen(state.status.startedAt) : NaN; return Number.isFinite(t) ? fmtAgo(Date.now() - t) : ''; }
+const verdictHtml = (s) => (s.version.kind ? mk('na', '判不了') : s.version.verdict === 'ok' ? mk('ok', '通过') : s.version.verdict === 'deny' ? mk('bad', '拒绝') : '—');
+const dshVersion = (s) => s.version.installed || s.layer.name || '—';
+function sshText(s) { const h = s.ssh; return h.state === 'running' ? `运行中 · pid ${num(h.pid)} · 127.0.0.1:${num(h.port)} · 仅密钥` : h.state === 'stopped' ? `已停止 · 端口 ${num(h.port)}` : h.state === 'missing' ? '未装（可选层）' : '—'; }
+const bridgeText = (s) => (s.bridge.installed ? '已装 · ssh root@127.0.0.1 dsh-bridge' : '未装（可选层）');
+function warnings(s) {
+  const w = [], v = s.version;
+  if (v.kind) w.push({ tone: 'error', title: '版本闸门判不了', text: `${v.kind}：读不到 manifest 或闸门库，start 会拒绝启动。` });
+  if (s.layersRw) w.push({ tone: 'warn', title: '版本层可写', text: '只读挂载失败：版本层完整性保护缺失（见 ADR-009/ADR-029）。' });
+  if (s.foreignMounts.length) w.push({ tone: 'warn', title: '壳没登记的挂载', text: `rootfs 下有 ${s.foreignMounts.join('、')} 壳没登记的挂载（容器里能碰到，见 diag E-L1C-MNT-002）。` });
+  if (v.verdict === 'deny') w.push({ tone: 'error', title: '版本闸门拒绝启动', text: `${v.reason} · installed=${v.installed} floor=${v.floor} baked=${v.baked}${v.note ? ' · ' + v.note : ''}` });
+  if (s.dshJsonStale) w.push({ tone: 'warn', title: 'run/dsh.json 是旧记录', text: '进程已经不在了，端口上没有东西。' });
+  return w;
+}
+const warningsHtml = (s) => warnings(s).map((w) => notice({ tone: w.tone, title: w.title, lines: [w.text] })).join('');
+
+function viewHome() {
+  const s = state.status;
+  if (!s) return statusFail('DSH Chroot');
+  const running = s.dsh.running, ago = runAgo(), mo = s.module || {}, ssh = s.ssh;
+  const desc = running ? `${dot('ok')}运行中 · 已运行 ${ago || '—'}` : `${dot('')}已停止 · DSH 网页、SSH 与桥接都没在跑`;
+  const diagText = state.diag ? (state.diag.clean ? `${dot('ok')}没发现已知故障` : `${dot('bad')}命中 ${state.diag.hits.length} 条`) + sub(`运行于 ${stamp(state.diagAt).slice(11, 16)}`) : '还没运行';
+  const opt = (st) => (st === 'ok' || st === 'running' ? mk('ok', '✓') : st === 'missing' ? mk('na', '未装') : st === 'stopped' ? mk('na', '停') : mk('bad', '✗'));
+  const ready = (s.node.state === 'ok' ? 1 : 0) + (s.layer.state === 'ok' ? 1 : 0) + (ssh.state === 'missing' ? 0 : 1) + (s.bridge.installed ? 1 : 0);
+  const list = [
+    row('运行', (running ? `${dot('ok')}运行中` : `${dot('')}已停止`) + sub(running ? `pid ${num(s.dsh.pid)} · 端口 ${num(s.port)}` : s.dshJsonStale ? 'run/dsh.json 是旧记录' : '容器没在跑'), { go: 'status', flash: 'dsh' }),
+    row('版本', verdictHtml(s) + sub(`DSH ${esc(dshVersion(s))} · Node ${esc(s.version.node || '—')}`), { go: 'status', flash: 'version' }),
+    row('诊断', diagText, { go: 'diag' }),
+    row('日志', '<span class="hint">服务 · 审计 · DSH 输出</span>', { go: 'logs' }),
+    row('层', `${ready} 层就绪` + sub(`node ${opt(s.node.state)} · ssh ${opt(ssh.state)} · bridge ${opt(s.bridge.installed ? 'ok' : 'missing')}`), { go: 'layers' }),
+    row('SSH', (ssh.state === 'running' ? `${dot('ok')}运行中` : ssh.state === 'stopped' ? `${dot('')}已停止` : `${dot('warn')}未装`) + sub(ssh.state === 'running' ? `127.0.0.1:${num(ssh.port)} · 仅密钥 · ${(ssh.keys || []).length} 把公钥` : ssh.state === 'missing' ? '可选层，没装' : '没在跑'), { go: 'ssh' }),
+    row('工作区', (s.workspace.exists ? '已挂载' : '未建') + sub(s.workspace.exists ? `容器里 ${esc(s.workspace.container)}` : '起容器时创建'), { go: 'status', flash: 'workspace' }),
+    row('关于', `${esc(mo.version)} (${esc(mo.versionCode)})`, { go: 'about' }),
+  ];
+  return head('DSH Chroot', desc)
+    + (state.notice ? notice(state.notice) : '') + warningsHtml(s)
+    + card('打开 DSH', btn('open', '在浏览器中打开', { primary: true, disabled: !running || !!state.busy, busy: state.busy === 'open', busyLabel: '正在交给浏览器…' }), running ? '在浏览器里打开 DSH 网页，地址是本机回环，不带登录信息：浏览器里已有登录就直接进，否则停在 DSH 自己的「连接到此 Host」页。' : 'DSH 没在运行。先在下面启动，再打开。')
+    + card('控制', `<div class="btn-row">${['start', 'stop', 'restart'].map((v) => btn(v, VERB[v], { primary: v === 'start' && !running, disabled: !!state.busy || (v === 'start' ? running : !(running || s.dshJsonStale)), busy: state.busy === v, busyLabel: VERB[v] + '中…' })).join('')}</div>`, '停止后 DSH 网页、SSH 和桥接都会断开；启动可能要等几十秒。')
+    + card('概览', rows(list));
+}
+
+function viewStatus() {
+  const s = state.status;
+  if (!s) return statusFail('状态');
+  const hot = (key) => ({ hot: state.flash === key }), v = s.version, rt = s.runtime;
+  return head('状态', state.loading ? '读取中…' : '来自 dsh-ctl status --json；点刷新重新读')
+    + (state.notice ? notice(state.notice) : '') + warningsHtml(s)
+    + card('运行', rows([
+      row('进程', s.dsh.running ? `${dot('ok')}运行中 · pid ${num(s.dsh.pid)}` : `${dot('')}已停止`, hot('dsh')),
+      row('端口', s.port ? `127.0.0.1:${num(s.port)}` : s.dshJsonStale ? '—（run/dsh.json 是旧记录）' : '—', hot('port')),
+      row('已运行', runAgo() || '—'),
+      row('运行时', esc(rt.configured) + (rt.actual ? `（run/dsh.json: ${esc(rt.actual)}）` : '（未在运行）')),
+      row('自举', esc(s.bootstrap || '—'), hot('bootstrap')),
+    ]))
+    + card('版本', rows([
+      row('DSH 层', `${esc(s.layer.name || '—')} ${s.layer.state === 'ok' ? mk('ok', '✓') : mk('bad', esc(s.layer.state || '?'))}`, hot('layer')),
+      row('版本闸门', `${verdictHtml(s)}${v.kind ? ` · ${esc(v.kind)}` : v.reason ? ` · ${esc(v.reason)}` : ''}`, hot('version')),
+      row('闸门明细', `<div class="mono">installed=${esc(v.installed)} floor=${esc(v.floor)} baked=${esc(v.baked)} safemode=${v.safeMode ? 1 : 0}</div><div class="mono">node=${esc(v.node)}${v.note ? ' · ' + esc(v.note) : ''}</div>`),
+      row('Node', `${s.node.state === 'ok' ? dot('ok') : dot('bad')}${esc(s.node.state)}${v.node ? ' · ' + esc(v.node) : ''}`, hot('node')),
+    ]))
+    + card('可选层', rows([
+      row('SSH', esc(sshText(s)), { go: 'ssh', ...hot('ssh') }),
+      row('桥接', esc(bridgeText(s)), hot('bridge')),
+    ]), '两个都是可选层：inbox 里没有就不装，不影响 DSH 本身。')
+    + card('目录', rows([
+      row('模块域', esc(s.root)),
+      row('工作区', s.workspace.exists ? `${esc(s.workspace.host)} → ${esc(s.workspace.container)}` : '未建（起容器时创建）', hot('workspace')),
+      row('清单', esc(s.manifest || '—')),
+      row('访问', esc(s.mode || '—')),
+    ]))
+    + card('', raw('原始 JSON（dsh-ctl status --json）', JSON.stringify(s, null, 2)));
+}
+
+/* ═════════ 诊断、日志、层、SSH、关于 ═════════ */
+function viewDiag() {
+  const d = state.diag;
+  let out = head('诊断', '证据 → 结论。只读：不改状态、不起进程、不挂载。')
+    + card('运行诊断', btn('diag', d ? '重新运行' : '运行诊断', { primary: !d, disabled: !!state.busy, busy: state.busy === 'diag', busyLabel: '诊断中…' }), '退出码：0 没发现已知问题 · 1 命中 · 2 判读不了。');
+  if (state.diagErr) out += notice({ tone: 'error', title: '判读不了', lines: [state.diagErr] });
+  if (d) {
+    const mark = (m) => (m === 'ok' ? mk('ok', '✓') : m === 'bad' ? mk('bad', '✗') : mk('na', '–'));
+    const when = `运行于 ${stamp(state.diagAt)}`;
+    out += notice(d.clean ? { title: '没发现已知故障', lines: [when] } : { tone: 'error', title: `命中 ${d.hits.length} 条已知问题`, lines: [when] });
+    out += card('证据', rows(d.evidence.map((e) => row(e.key, `${mark(e.mark)} ${esc(e.text)}`))));
+    if (d.hits.length) out += card('命中', d.hits.map((h) => `<div class="hit"><div class="code">${esc(h.code)}${tag(`${h.layer}/${h.status}`)}</div><dl><dt>症状</dt><dd>${esc(h.title)}</dd><dt>处置</dt><dd>${esc(h.fix)}</dd><dt>自证</dt><dd><span class="mono">${esc(h.probe)}</span></dd><dt>期望</dt><dd>${esc(h.expect)}</dd></dl></div>`).join(''));
+    out += card('结论', d.clean ? '<p>没发现已知故障（表里任何一条都没命中）。</p>' : d.signatures.map((c) => `<p><b>${esc(c.id)}</b>：${esc(c.verdict)}</p><p class="hint">下一步：${esc(c.next)}</p>`).join('') + (d.note ? `<p class="hint">${esc(d.note)}</p>` : ''));
+    out += card('', raw('原始 JSON（dsh-ctl diag --json）', JSON.stringify(d, null, 2)));
+  }
+  return out;
+}
+
+function logBox() {
+  const lines = state.logs || [];
+  const q = state.logFilter.trim().toLowerCase();
+  const shown = q ? lines.filter((l) => l.toLowerCase().includes(q)) : lines;
+  if (!shown.length) return lines.length ? '（没有匹配的行）' : '（空）';
+  return shown.map((l) => {
+    const t = redact(l), i = q ? t.toLowerCase().indexOf(q) : -1;
+    return i < 0 ? esc(t) : esc(t.slice(0, i)) + '<span class="hl">' + esc(t.slice(i, i + q.length)) + '</span>' + esc(t.slice(i + q.length));
+  }).join('\n');
+}
+
+function viewLogs() {
+  const n = state.logs ? state.logs.length : 0;
+  return head('日志', state.loading ? '读取中…' : `${LOG_TABS[state.logTab]} · 最近 ${state.tail} 行，读到 ${n} 行`)
+    + (state.notice ? notice(state.notice) : '')
+    + card('', seg('log-tab', Object.entries(LOG_TABS), state.logTab)
+      + seg('log-tail', TAILS.map((t) => [t, `${t} 行`]), state.tail)
+      + `<input class="field" id="logFilter" type="search" placeholder="过滤这 ${state.tail} 行" value="${esc(state.logFilter)}" autocomplete="off">`
+      + `<pre class="log" id="logBox">${logBox()}</pre>`
+      + `<div class="btn-row" style="grid-template-columns:1fr 1fr">${btn('log-copy', '复制', { disabled: !n })}${btn('refresh', '刷新')}</div>`,
+    state.logTab === 'service' ? '服务日志来自 dsh-ctl logs（log/service.log）。' : state.logTab === 'ctl' ? '审计：谁在什么时候调了哪个动词（log/ctl.log）。WebUI 自己的调用也在里面。' : 'DSH 自己写到 stderr 的输出（log/dsh.log）。');
+}
+
+function layerState(l) { return l.state !== 'ok' ? mk('bad', '缺失') : l.match === true ? mk('ok', '与清单一致') : l.match === false ? mk('bad', '与清单不符') : mk('na', '清单未登记'); }
+
+function viewLayers() {
+  const s = state.status;
+  if (!s) return statusFail('层信息');
+  return head('层信息', state.loading ? '读取中…' : 'node 与 dsh 是本体；ssh 与 bridge 是可选层')
+    + card('已装', rows(s.layers.map((l) => row(LAYER_NAME[l.kind] || l.kind, `${l.state === 'ok' ? esc(l.version || '?') : '未就绪'} · ${layerState(l)}`, { go: 'layer', arg: l.kind }))), '点一层看哈希与清单比对。')
+    + card('指针', rows([row('active', esc(s.active || '—')), row('目录', `<span class="mono">${DSH}/base</span>`)]))
+    + card('inbox', s.inbox.length ? rows(s.inbox.map((f) => row(f.name, `${fmtSize(f.size)} · ${esc(f.mtime || '—')}`))) : '<p class="hint">空：没有待装的层。</p>', '放进去的 tarball 与旁挂清单，下次自举（开机）时才会装。');
+}
+
+function viewLayer() {
+  const s = state.status, l = s && s.layers.find((x) => x.kind === state.layer);
+  if (!l) return statusFail('层详情');
+  const cmp = l.state !== 'ok' ? '—' : l.match === true ? `${mk('ok', '一致')} · <span class="mono">${esc(l.pinned)}</span>` : l.match === false ? `${mk('bad', '不符')} · 清单 <span class="mono">${esc(l.pinned)}</span>` : mk('na', 'manifest.layers 里没有这一层（开发包）');
+  return head(`${LAYER_NAME[l.kind] || l.kind} 层`, l.state === 'ok' ? esc(l.dir) + (l.dir.includes(l.version) ? '' : ` · ${esc(l.version)}`) : `${esc(l.dir)} · 未就绪`)
+    + card('内容', rows([
+      row('版本', esc(l.version || '—')),
+      row('sha256', l.sha256 ? `<span class="mono">${esc(l.sha256)}</span>` : '—'),
+      row('清单', cmp),
+      row('路径', `<span class="mono">${DSH}/base/${esc(l.dir)}</span>`),
+    ]) + (l.sha256 ? btn('copy', '复制 sha256', { arg: l.sha256 }) : ''))
+    + card('', btn('back', '返回层信息'));
+}
+
+function viewSsh() {
+  const s = state.status;
+  if (!s) return statusFail('SSH');
+  const h = s.ssh, keys = h.keys || [];
+  return head('SSH', 'root · 仅密钥 · 只听 127.0.0.1')
+    + (state.sshNote ? notice(state.sshNote) : '')
+    + card('状态', rows([
+      row('sshd', h.state === 'running' ? `${dot('ok')}运行中 · pid ${num(h.pid)}` : h.state === 'stopped' ? `${dot('')}已停止` : `${dot('warn')}未装`),
+      row('监听', h.state === 'missing' ? '—' : `127.0.0.1:${num(h.port)} · 仅密钥`),
+      row('公钥', `${keys.length} 把`),
+    ]))
+    + card('已授权', keys.length ? rows(keys.map((k) => row(String(k.type || '').replace(/^ssh-/, '').replace(/^ecdsa-sha2-/, 'ecdsa '), `${esc(k.comment || '（无注释）')}<div class="mono">…${esc(k.id)}</div>`))) : '<p class="hint">还没有授权任何公钥。</p>', '撤销没有对应动词（dsh-ctl ssh 只有 authorize），这里只列不删。')
+    + card('添加公钥', '<textarea class="field" id="sshKey" placeholder="ssh-ed25519 AAAA… 你的注释" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>' + btn('ssh-auth', '授权', { primary: true, disabled: !!state.busy, busy: state.busy === 'ssh-auth', busyLabel: '授权中…' }), '一行一把：类型 + base64 + 可选注释。带 options 的行整份拒绝。授权后立即生效，不用重启。');
+}
+
+function viewAbout() {
+  const m = state.manifest;
+  if (!m) return head('关于', state.loading ? '读取中…' : '读不到 manifest.json');
+  const mo = m.module || {}, rt = m.runtime || {}, p = m.paths || {}, di = m.distro || {};
+  const pairs = (list) => rows(list.map(([k, v]) => row(k, esc(v ?? '—'))));
+  return head('关于', state.loading ? '读取中…' : '模块与版本')
+    + card('模块', pairs([['名称', 'DSH Chroot'], ['id', mo.id], ['版本', `${mo.version} (${mo.versionCode})`], ['作者', mo.author]]))
+    + card('DSH', pairs([['baked', m.baked], ['floor', m.floor], ['node_floor', m.node_floor], ['发行版', `${di.name} ${di.version} (${di.release})`]]))
+    + card('运行', pairs([['rootfs', p.container_rootfs], ['访问', m.access && m.access.mode], ['DSH 端口', rt.port ? rt.port : '0（随机）'], ['SSH 端口', rt.ssh_port], ['监听', rt.host]]))
+    + card('外观', seg('theme', [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']], state.theme), '管理器的 WebView 不一定把深色传给页面，所以留一个手动开关。')
+    + card('说明', '<p class="hint">这里只做后台管理。聊天、终端与文件在 Compose 应用里；DSH 的登录与配对在浏览器里。</p>');
+}
+
+function viewNoManager() {
+  return head('DSH Chroot', '模块后台管理')
+    + card('这里没有 Root 管理器', '<p>这个页面靠 Root 管理器 WebView 提供的 <span class="mono">ksu.exec</span> 读状态、发起停；没有它什么都做不了，所以这里什么都不读。</p><p class="hint">在 KernelSU 管理器里：模块 → DSH Chroot → 打开 WebUI。想在仓库里看界面：打开 design/webui/index.html（示例数据）。</p>');
+}
+
+const VIEWS = { home: viewHome, status: viewStatus, diag: viewDiag, logs: viewLogs, layers: viewLayers, layer: viewLayer, ssh: viewSsh, about: viewAbout };
+
+function render() {
+  const page = cur(), p = PAGES[page];
+  $('#pillTitle').textContent = page === 'layer' ? `${LAYER_NAME[state.layer] || ''} 层` : p.title;
+  $('#tabCount').textContent = String(state.stack.length);
+  if (!REAL && !MOCK) {
+    $('#pillTitle').textContent = 'DSH Chroot';
+    $('#tabCount').textContent = '1';
+    $('#view').innerHTML = `<div class="col">${viewNoManager()}</div>`;
+    document.title = 'DSH Chroot';
+    return;
+  }
+  $('#view').innerHTML = `<div class="col">${VIEWS[page]()}</div>` + (MOCK ? `<div class="foot">仓库预览 · 示例数据（${esc(MOCK.scenarios[MOCK.current()].label)}）· 非真机读数</div>` : '');
+  document.title = page === 'home' ? 'DSH Chroot' : `${p.title} · DSH Chroot`;
+}
+
+/* ═════════ 弹出层：标签页列表、菜单、确认框、搜索下拉 ═════════ */
+function closePalette() { $('#palette').hidden = true; $('#bar').classList.remove('searching'); $('#pillInput').hidden = true; $('#pillCancel').hidden = true; }
+function closeOverlays() { $('#sheet').hidden = true; $('#dialog').hidden = true; $('#scrim').hidden = true; closePalette(); }
+function openSheet(html) { $('#sheet').innerHTML = html; $('#sheet').hidden = false; $('#scrim').hidden = false; }
+
+function openTabs() {
+  const n = state.stack.length;
+  const items = state.stack.map((p, i) => ({ p, i })).reverse().map(({ p, i }) => {
+    const top = i === n - 1, title = p === 'layer' ? `${LAYER_NAME[state.layer] || ''} 层` : PAGES[p].title;
+    const main = `<button type="button" class="item" data-act="tab-jump" data-arg="${i}"${top ? ' aria-current="page"' : ''}><span class="grow">${esc(title)}<small>${esc(PAGES[p].sub)}</small></span></button>`;
+    return top && n > 1 ? `<div class="item-row">${main}<button type="button" class="x" data-act="tab-close" aria-label="关闭当前页面">×</button></div>` : main;
+  }).join('');
+  openSheet(`<h3>已打开的页面（${n}）</h3>${items}<div class="sep"></div><p class="hint" style="padding:4px 12px 8px">点一行跳到那一页，它上面的页面都会关掉。</p>`);
+}
+
+function openMenu() {
+  const pages = TOP.map((p) => `<button type="button" class="item" data-act="menu-go" data-arg="${p}"${cur() === p ? ' aria-current="page"' : ''}><span class="grow">${esc(PAGES[p].title)}<small>${esc(PAGES[p].sub)}</small></span></button>`).join('');
+  const acts = [['refresh', '刷新当前页面'], ['diag-copy', '复制诊断摘要'], ['open', '打开 DSH']].map(([a, t]) => `<button type="button" class="item" data-act="${a}"><span class="grow">${t}</span></button>`).join('');
+  const theme = `<h3>外观</h3>${seg('theme', [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']], state.theme)}`;
+  const scenario = MOCK ? `<h3>示例场景（仓库预览）</h3>${seg('scenario', Object.entries(MOCK.scenarios).map(([k, v]) => [k, v.label]), MOCK.current())}` : '';
+  openSheet(`<h3>页面</h3>${pages}<div class="sep"></div><h3>操作</h3>${acts}${theme}${scenario}`);
+}
+
+let dialogResolve = null;
+function confirmDialog(o) {
+  return new Promise((resolve) => {
+    dialogResolve = resolve;
+    $('#dialog').innerHTML = `<h2>${esc(o.title)}</h2><p>${esc(o.text)}</p><div class="btn-row"><button type="button" class="btn soft" data-act="dialog-no">取消</button><button type="button" class="btn${o.danger ? ' danger' : ''}" data-act="dialog-yes">${esc(o.ok)}</button></div>`;
+    $('#dialog').hidden = false; $('#scrim').hidden = false;
+    $('#dialog').querySelector('[data-act="dialog-yes"]').focus();
+  });
+}
+function closeDialog(answer) {
+  $('#dialog').hidden = true;
+  if ($('#sheet').hidden) $('#scrim').hidden = true;
+  const r = dialogResolve; dialogResolve = null;
+  if (r) r(answer);
+}
+
+let paletteList = [];
+function paletteItems() {
+  const items = TOP.map((p) => ({ kind: '页面', label: PAGES[p].title, hint: PAGES[p].sub, run: () => go(p) }));
+  const s = state.status;
+  if (s) {
+    const kv = [['dsh', '进程', s.dsh.running ? `运行中 · pid ${num(s.dsh.pid)}` : '已停止'], ['port', '端口', s.port ? String(s.port) : '—'], ['version', '版本闸门', s.version.kind || s.version.verdict || '—'], ['node', 'Node', s.version.node || '—'], ['layer', 'DSH 层', s.layer.name || '—'], ['ssh', 'SSH', sshText(s)], ['bridge', '桥接', bridgeText(s)], ['workspace', '工作区', s.workspace.exists ? s.workspace.container : '未建'], ['bootstrap', '自举', s.bootstrap || '—']];
+    for (const [key, label, hint] of kv) items.push({ kind: '状态', label, hint, run: () => go('status', { flash: key }) });
+  }
+  items.push(
+    { kind: '操作', label: '打开 DSH', hint: 'dsh-ctl open', run: openDsh },
+    { kind: '操作', label: '启动', hint: 'dsh-ctl start', run: () => act('start') },
+    { kind: '操作', label: '停止', hint: 'dsh-ctl stop', run: () => act('stop') },
+    { kind: '操作', label: '重启', hint: 'dsh-ctl restart', run: () => act('restart') },
+    { kind: '操作', label: '运行诊断', hint: 'dsh-ctl diag --json', run: () => { go('diag'); runDiag(); } },
+    { kind: '操作', label: '刷新', hint: '重新读当前页面', run: refresh },
+  );
+  return items;
+}
+function drawPalette(q) {
+  const needle = q.trim().toLowerCase();
+  paletteList = paletteItems().filter((it) => !needle || `${it.kind} ${it.label} ${it.hint || ''}`.toLowerCase().includes(needle));
+  $('#palette').innerHTML = `<div class="panel">${paletteList.length ? paletteList.map((it, i) => `<button type="button" class="item" data-act="palette-pick" data-arg="${i}"><span class="grow">${esc(it.label)}<small>${esc(it.kind)}${it.hint ? ' · ' + esc(it.hint) : ''}</small></span></button>`).join('') : '<div class="empty">没有匹配的页面、状态项或操作</div>'}</div>`;
+}
+function openPalette() {
+  if (!REAL && !MOCK) return;
+  $('#bar').classList.add('searching'); $('#pillInput').hidden = false; $('#pillCancel').hidden = false; $('#palette').hidden = false;
+  $('#pillInput').value = ''; drawPalette(''); $('#pillInput').focus();
+}
+
+/* ═════════ 操作：只发白名单里的命令 ═════════ */
+async function act(verb) {
+  if (state.busy) return;
+  if (verb !== 'start') {
+    const yes = await confirmDialog({ title: `${VERB[verb]}容器？`, text: verb === 'stop' ? 'DSH 网页、SSH 和桥接都会断开，正在跑的会话会被打断。' : 'DSH 会先停后起，网页、SSH 和桥接会断开几十秒。', ok: VERB[verb], danger: true });
+    if (!yes) return;
+  }
+  state.busy = verb; state.notice = null; render();
+  const r = await exec(`${CTL} ${verb}`);
+  state.busy = '';
+  const good = r.errno === 0 || r.errno === 10, lines = splitOut(r.stdout).lines.map(redact);
+  state.notice = { tone: good ? 'info' : 'error', title: `${VERB[verb]}：${EXIT[r.errno] ?? '退出码 ' + r.errno}`, lines: good ? [] : lines.length ? lines.slice(-2) : (r.stderr ? [redact(r.stderr.trim())] : []) };
+  await load(cur());
+}
+
+async function runDiag() {
+  if (state.busy) return;
+  state.busy = 'diag'; state.diagErr = ''; render();
+  const r = await exec(`${CTL} diag --json`);
+  state.busy = '';
+  const d = r.errno === 0 || r.errno === 1 ? jsonOrNull(r.stdout) : null;
+  if (d && d.schema === 1) { state.diag = d; state.diagAt = Date.now(); }
+  else { state.diag = null; state.diagErr = redact((r.stderr || r.stdout).trim().split('\n').slice(-2).join('\n')) || `dsh-ctl diag --json 退出码 ${r.errno}，没有可用的 JSON`; }
+  render();
+}
+
+// 页面不读 token：壳的 open 动词决定交给浏览器什么（见 docs/webui.md §7）
+async function openDsh() {
+  if (state.busy) return;
+  state.busy = 'open'; state.notice = null; render();
+  const r = await exec(`${CTL} open`);
+  state.busy = '';
+  const lines = splitOut(r.stdout).lines.map(redact).filter(Boolean);
+  if (r.errno === 0) { const url = pick(/https?:\/\/127\.0\.0\.1:\d+\//, lines.join(' '), ''); state.notice = { title: '已交给浏览器', lines: url ? [url] : lines.slice(-1) }; }
+  else state.notice = { tone: 'error', title: '打不开 DSH', lines: lines.length ? lines.slice(-2) : [redact((r.stderr || '').trim().split('\n').slice(-1)[0]) || `dsh-ctl open 退出码 ${r.errno}`] };
+  render();
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* 退到 execCommand */ }
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.style.cssText = 'position:fixed;top:0;left:-999px';
+  document.body.appendChild(ta); ta.select();
+  let done = false;
+  try { done = document.execCommand('copy'); } catch (e) { done = false; }
+  ta.remove();
+  return done;
+}
+async function copyNotice(text, what) {
+  const done = await copyText(text);
+  state.notice = { tone: done ? 'info' : 'error', title: done ? `已复制${what}` : '复制失败', lines: [`${text.split('\n').length} 行`] };
+  render();
+}
+async function diagCopy() {
+  if (state.busy) return;
+  state.busy = 'diag'; closeOverlays(); render();
+  const r = await exec(`${CTL} diag --json`);
+  state.busy = '';
+  const d = r.errno === 0 || r.errno === 1 ? jsonOrNull(r.stdout) : null;
+  if (d && d.schema === 1) { state.diag = d; state.diagAt = Date.now(); }
+  await copyNotice(d ? JSON.stringify(d, null, 2) : redact(r.stdout || r.stderr), '诊断摘要');
+}
+
+const KEY_RE = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) [A-Za-z0-9+/]+=*(\s.*)?$/;
+async function sshAuth() {
+  if (state.busy) return;
+  const ta = $('#sshKey'), text = ta ? ta.value : '';
+  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== '' && !l.trim().startsWith('#'));
+  const bin = new TextEncoder().encode(text);
+  if (!lines.length || bin.length < 32 || bin.length > 16384 || lines.some((l) => !KEY_RE.test(l))) {
+    state.sshNote = { tone: 'error', title: '没有授权', lines: ['要的是 authorized_keys 格式的公钥：一行一把，类型 + base64 + 可选注释，不带 options。'] };
+    render();
+    const keep = $('#sshKey'); if (keep) keep.value = text;
+    return;
+  }
+  state.busy = 'ssh-auth'; state.sshNote = null; render();
+  const keep = $('#sshKey'); if (keep) keep.value = text;
+  let b64 = '';
+  for (let i = 0; i < bin.length; i += 0x8000) b64 += String.fromCharCode.apply(null, bin.subarray(i, i + 0x8000));
+  b64 = btoa(b64);
+  // 公钥原文不拼进 shell：base64 之后写临时文件，再走 dsh-ctl ssh authorize
+  const tmp = `${DSH}/run/tmp/webui-key.${Date.now().toString(36)}.pub`;
+  setTmpKey(`'${tmp}'`);
+  const w = await exec(`printf '%s' '${b64}' | base64 -d > '${tmp}'`);
+  const a = w.errno === 0 ? await exec(`${CTL} ssh authorize '${tmp}'`) : { errno: w.errno, stdout: '', stderr: w.stderr };
+  await exec(`rm -f '${tmp}'`);
+  setTmpKey('');
+  state.busy = '';
+  state.sshNote = a.errno === 0 ? { title: '已授权', lines: splitOut(a.stdout).lines.map(redact) } : { tone: 'error', title: '没有授权', lines: [`退出码 ${a.errno}`, ...splitOut(a.stdout).lines.map(redact).slice(-1), redact((a.stderr || '').trim())].filter(Boolean) };
+  await load('ssh');
+}
+
+/* ═════════ 事件 ═════════ */
+document.addEventListener('click', (e) => {
+  if (e.target.id === 'scrim') { if (!$('#dialog').hidden) closeDialog(false); else closeOverlays(); return; }
+  if (!$('#palette').hidden && !e.target.closest('#bar') && !e.target.closest('#palette')) { closePalette(); return; }
+  const t = e.target.closest('[data-act],[data-go]');
+  if (!t || t.disabled) return;
+  if (t.dataset.go) { if (t.dataset.go === 'layer') go('layer', { layer: t.dataset.arg }); else go(t.dataset.go, { flash: t.dataset.flash || '' }); return; }
+  const a = t.dataset.act, arg = t.dataset.arg;
+  switch (a) {
+    case 'open': openDsh(); break;
+    case 'start': case 'stop': case 'restart': act(a); break;
+    case 'diag': runDiag(); break;
+    case 'diag-copy': diagCopy(); break;
+    case 'refresh': if ($('#sheet').hidden) refresh(); else { closeOverlays(); refresh(); } break;
+    case 'log-tab': if (state.logTab !== arg) { state.logTab = arg; load('logs'); } break;
+    case 'log-tail': if (String(state.tail) !== arg) { state.tail = Number(arg); load('logs'); } break;
+    case 'log-copy': copyNotice((state.logs || []).map(redact).join('\n'), '日志'); break;
+    case 'copy': copyNotice(arg, ' sha256'); break;
+    case 'back': back(); break;
+    case 'ssh-auth': sshAuth(); break;
+    case 'menu-go': go(arg); break;
+    case 'tab-jump': { const i = Number(arg); state.stack = state.stack.slice(0, i + 1); state.flash = ''; closeOverlays(); window.scrollTo(0, 0); syncHash(); render(); load(cur()); break; }
+    case 'tab-close': closeOverlays(); back(); break;
+    case 'theme': state.theme = arg; store.set('dsh-webui-theme', arg); applyTheme(); if (!$('#sheet').hidden) openMenu(); render(); break;
+    case 'scenario': MOCK.set(arg); state.diag = null; state.diagErr = ''; state.notice = null; state.sshNote = null; state.status = null; state.manifest = null; openMenu(); load(cur()); break;
+    case 'palette-pick': { const it = paletteList[Number(arg)]; closePalette(); if (it) it.run(); break; }
+    case 'dialog-yes': closeDialog(true); break;
+    case 'dialog-no': closeDialog(false); break;
+  }
+});
+document.addEventListener('input', (e) => { if (e.target.id === 'logFilter') { state.logFilter = e.target.value; const box = $('#logBox'); if (box) box.innerHTML = logBox(); } });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!$('#dialog').hidden) closeDialog(false); else if (!$('#palette').hidden) closePalette(); else if (!$('#sheet').hidden) closeOverlays();
+});
+$('#pillBtn').addEventListener('click', openPalette);
+$('#reloadBtn').addEventListener('click', refresh);
+$('#homeBtn').addEventListener('click', () => { if (cur() === 'home') refresh(); else goHome(); });
+$('#tabsBtn').addEventListener('click', openTabs);
+$('#menuBtn').addEventListener('click', openMenu);
+$('#pillCancel').addEventListener('click', closePalette);
+$('#pillInput').addEventListener('input', (e) => drawPalette(e.target.value));
+$('#pillInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); const it = paletteList[0]; closePalette(); if (it) it.run(); }
+  else if (e.key === 'Escape') closePalette();
+});
+window.addEventListener('scroll', () => $('#bar').classList.toggle('scrolled', window.scrollY > 4), { passive: true });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !state.busy && REAL) refresh(); });
+window.addEventListener('hashchange', () => {
+  const before = state.stack.join('/');
+  stackFromHash();
+  if (state.stack.join('/') !== before) { closeOverlays(); state.flash = ''; window.scrollTo(0, 0); render(); load(cur()); }
+});
+
+/* ═════════ 启动 ═════════ */
+const query = new URLSearchParams(location.search);
+if (['auto', 'light', 'dark'].includes(query.get('theme'))) state.theme = query.get('theme');
+applyTheme();
+
+// 仓库预览：?mock 时才去加载 design/webui/mock.js（装好的模块里没有这个文件，请求 404，不影响任何东西）
+function loadMock() {
+  return new Promise((resolve) => {
+    const el = document.createElement('script');
+    el.src = '../design/webui/mock.js';
+    el.onload = () => resolve(true);
+    el.onerror = () => resolve(false);
+    document.head.appendChild(el);
+  });
+}
+function boot() {
+  if (!REAL && !MOCK) document.body.classList.add('nomanager');
+  stackFromHash();
+  render();
+  load(cur());
+}
+if (REAL) boot();
+else if (query.has('mock')) {
+  loadMock().then((ok) => {
+    if (ok) { MOCK = window.__DSH_MOCK__; MOCK.set(MOCK.scenarios[query.get('scene')] ? query.get('scene') : 'running'); }
+    boot();
+  });
+} else boot();
+})();
+</script>
+</body>
+</html>
