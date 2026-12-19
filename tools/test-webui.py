@@ -173,6 +173,22 @@ def main():
     check("走 ksu.exec", "ksu.exec(" in html)
     check("没有 ksu 就显示提示、不回退示例数据",
           "viewNoManager" in html and "window.__DSH_MOCK__" in html and "?mock" in html)
+    # 卡顿 / 白屏（2026-12-20）：ksu.exec 同步占住 JS 线程 —— 调用期间页面不能画、不能点。
+    # 所以：① 每次调它之前先让出一帧（否则首屏白到命令跑完）；② 翻页走缓存，不每次重读；③ 刷新与动作后强制重读。
+    # 这几条回归了同样不报错，只是又变卡，所以在这里钉住（行为本身由无头浏览器联调验，不在门禁里；见 docs/webui.md §6）。
+    check("调 ksu.exec 之前先让出一帧", "if (REAL) { await paint(); return ksuExec(cmd); }" in html)
+    check("load() 带 force 参数", "async function load(page, force = false)" in html)
+    # go / back / goHome / 读的过程中翻页 / 日志两处 / 标签页跳转 / 切场景 / hash 变化 / 启动
+    check("翻页 / 返回 / 切日志 / 启动 / 切场景不强制重读（10 处）",
+          len(re.findall(r"load\((?:cur\(\)|page|'home'|'logs')\);", html)) == 10,
+          "%d 处" % len(re.findall(r"load\((?:cur\(\)|page|'home'|'logs')\);", html)))
+    check("刷新 / 动作 / 回到前台强制重读",
+          html.count("load(cur(), true)") == 3 and html.count("load('ssh', true)") == 1,
+          "cur=%d ssh=%d" % (html.count("load(cur(), true)"), html.count("load('ssh', true)")))
+    check("缓存窗口 5 秒、回到前台 10 秒", "const FRESH_MS = 5000, RESUME_MS = 10000;" in html)
+    check("关于页有自检数字（往返 / 调用内 / 最大帧间隔）",
+          "probe.last" in html and "最大帧间隔" in html and "callMs" in html and "maxGapMs" in html)
+    check("读取中显示骨架，不是空白", "skeleton()" in html and ".skel" in html)
     eq("纯函数区标记各一处", (html.count(BEGIN), html.count(END)), (1, 1))
     # 多出来的 --> 会当成正文显示在页面最上面（生成生产版时真出过一回，截图里才看见）
     eq("HTML 注释成对（没有露出来的 -->）", (html.count("<!--"), html.count("-->")), (1, 1))

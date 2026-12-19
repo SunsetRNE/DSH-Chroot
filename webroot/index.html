@@ -10,6 +10,7 @@
   · 在 Root 管理器的 WebUI 里打开：走 ksu.exec，命令只有 docs/webui.md §5.1 白名单里的那几种。
   · 直接用浏览器打开：没有 ksu.exec → 只显示提示，不读任何东西、不回退示例数据。
   · 仓库预览：design/webui/index.html（跳转到这里并带 ?mock；示例数据在 design/webui/mock.js）。
+  · ksu.exec 是同步的（2026-12-20 在设备管理器 me.yuki.fina 2.0.6 的桥接类里核实）：每次调它之前先让出一帧（paint()），翻页用缓存不重读（load() 的 FRESH_MS）。
   单文件、无外链、不联网。样式记号取自 DSH 的「连接到此 Host」拦截页；顶栏照浏览器导航栏。
 -->
 <style>
@@ -132,6 +133,9 @@ details.raw .log{max-height:40vh;margin-top:8px}
 .hit dl{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;margin:0}
 .hit dt{color:var(--muted)}.hit dd{margin:0;overflow-wrap:anywhere}
 .foot{max-width:var(--col);margin:24px auto 0;text-align:center;font-size:12px;color:var(--faint)}
+.skel{display:flex;flex-direction:column;gap:14px}
+.skel i{display:block;height:14px;border-radius:4px;background:var(--soft)}
+.skel i:nth-child(2n){width:62%}
 
 /* ── 弹出层：底部面板、确认框、搜索下拉 ── */
 .scrim{position:fixed;inset:0;z-index:30;background:var(--scrim)}
@@ -197,6 +201,17 @@ details.raw .log{max-height:40vh;margin-top:8px}
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// ksu.exec 是同步的：调用期间 JS 线程停住，既不能绘制也不能响应点击（2026-12-20 在设备管理器 2.0.6 的桥接类里核实；卡多少毫秒见「关于」页的「自检」）。
+// 所以每次调它之前先让出一帧 —— 否则启动时那句 status 会把首屏一直白到命令跑完。
+const probe = { n: 0, firstPaintMs: 0, worstCallMs: 0, last: null, worst: null };
+function paint() {
+  return new Promise((resolve) => {
+    let done = false;
+    const fin = () => { if (done) return; done = true; clearTimeout(timer); if (!probe.firstPaintMs) probe.firstPaintMs = performance.now(); resolve(); };
+    const timer = setTimeout(fin, 60);            // 页面不可见时 rAF 不触发，60 ms 兜底
+    requestAnimationFrame(() => setTimeout(fin, 0));
+  });
+}
 const pad2 = (n) => String(n).padStart(2, '0');
 const stamp = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; };
 const fmtAgo = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d} 天 ${h} 小时` : h ? `${h} 小时 ${m} 分` : m ? `${m} 分` : `${s} 秒`; };
@@ -266,10 +281,22 @@ let MOCK = null;
 function ksuExec(cmd) {
   return new Promise((resolve) => {
     const cb = 'cb_' + Date.now().toString(36) + '_' + Math.floor(Math.random() * 1e6).toString(36);
-    const done = (r) => { clearTimeout(timer); delete window[cb]; resolve(r); };
+    const t0 = performance.now();
+    // 自检：callMs = ksu.exec(...) 这一句本身占住 JS 线程多久；maxGapMs = 等它期间两帧之间最长隔了多久
+    let callMs = -1, maxGapMs = 0, lastFrame = t0, ticking = true, settled = false;
+    const tick = () => { if (!ticking) return; const now = performance.now(); if (now - lastFrame > maxGapMs) maxGapMs = now - lastFrame; lastFrame = now; requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+    const done = (r) => {
+      if (settled) return;
+      settled = true; ticking = false; clearTimeout(timer); delete window[cb];
+      const rec = { cmd, callMs, totalMs: performance.now() - t0, maxGapMs };
+      probe.n += 1; probe.last = rec;
+      if (!probe.worst || callMs > probe.worstCallMs) { probe.worstCallMs = callMs; probe.worst = rec; }
+      resolve(r);
+    };
     const timer = setTimeout(() => done({ errno: -1, stdout: '', stderr: '等待 ksu.exec 回调超时（180 秒）' }), 180000);
     window[cb] = (errno, stdout, stderr) => done({ errno: Number(errno), stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
-    try { ksu.exec(cmd, '{}', cb); } catch (e) { done({ errno: -1, stdout: '', stderr: String((e && e.message) || e) }); }
+    try { ksu.exec(cmd, '{}', cb); callMs = performance.now() - t0; } catch (e) { callMs = performance.now() - t0; done({ errno: -1, stdout: '', stderr: String((e && e.message) || e) }); }
   });
 }
 
@@ -277,7 +304,7 @@ function ksuExec(cmd) {
 // 公钥临时文件只认页面自己刚写过的那一个（tmpKey），别的路径一律不认。
 async function exec(cmd) {
   if (!allowed(cmd)) return { errno: 127, stdout: '', stderr: `页面拒绝：不在白名单里的命令：${cmd}` };
-  if (REAL) return ksuExec(cmd);
+  if (REAL) { await paint(); return ksuExec(cmd); }   // 先画一帧，再去卡
   if (MOCK) return MOCK.exec(cmd);
   return { errno: -1, stdout: '', stderr: '不在 Root 管理器的 WebUI 里，没有 ksu.exec' };
 }
@@ -303,7 +330,7 @@ const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { ret
 
 const state = {
   stack: ['home'], layer: '', flash: '',
-  busy: '', loading: false, notice: null,
+  busy: '', loading: false, notice: null, at: {},
   status: null, statusErr: '', manifest: null,
   diag: null, diagAt: 0, diagErr: '',
   logTab: 'service', tail: 40, logFilter: '', logs: null,
@@ -334,7 +361,7 @@ function go(page, opt = {}) {
 }
 function back() { if (state.stack.length > 1) { state.stack.pop(); state.flash = ''; window.scrollTo(0, 0); syncHash(); render(); load(cur()); } }
 function goHome() { state.stack = ['home']; state.flash = ''; window.scrollTo(0, 0); syncHash(); render(); load('home'); }
-function refresh() { if (!state.loading) load(cur()); }
+function refresh() { if (!state.loading) load(cur(), true); }
 function stackFromHash() {
   const parts = location.hash.replace(/^#/, '').split('/').filter(Boolean);
   const stack = ['home'];
@@ -348,24 +375,38 @@ function stackFromHash() {
 /* ═════════ 读取：status --json 一份就是总览 / 状态 / 层 / SSH 的全部 ═════════ */
 const logCmd = () => (state.logTab === 'service' ? `${CTL} logs --tail ${state.tail}` : `tail -n ${state.tail} ${DSH}/log/${state.logTab}.log`);
 
-async function load(page) {
+// 读数缓存：ksu.exec 期间页面是冻住的（见 paint() 上面的说明），所以翻页不该每次都重读。
+//   翻页 / 返回：FRESH_MS 内刚读过同一份就不再读；点「刷新」、做完动作（启停、授权）一定重读；
+//   从后台回到前台：超过 RESUME_MS 才重读。
+const FRESH_MS = 5000, RESUME_MS = 10000;
+const kindOf = (page) => (page === 'logs' ? 'logs' : page === 'about' ? 'manifest' : page === 'diag' ? 'diag' : 'status');
+const keyOf = (page) => (page === 'logs' ? `logs:${state.logTab}:${state.tail}` : kindOf(page));
+
+async function load(page, force = false) {
   if (!REAL && !MOCK) { render(); return; }
+  if (state.loading) return;                       // 上一条命令还没回来：它跑的时候 JS 线程停着，点了也只会排队
+  const kind = kindOf(page), key = keyOf(page);
+  if (kind === 'diag') { render(); return; }       // 诊断只在点「运行诊断」时跑
+  if (!force && Date.now() - (state.at[key] || 0) < FRESH_MS) { render(); return; }
   state.loading = true;
   render();
+  await paint();
   try {
-    if (page === 'logs') {
+    if (kind === 'logs') {
       state.logs = splitOut((await exec(logCmd())).stdout).lines;
-    } else if (page === 'about') {
+    } else if (kind === 'manifest') {
       state.manifest = jsonOrNull((await exec(`cat ${DSH}/manifest.json`)).stdout);
-    } else if (page !== 'diag') {
+    } else {
       const r = await exec(`${CTL} status --json`);
       const s = r.errno === 0 ? jsonOrNull(r.stdout) : null;
       state.status = s && s.schema === 1 ? s : null;
       state.statusErr = state.status ? '' : `dsh-ctl status --json 没返回可用的 JSON（退出码 ${r.errno}）：${redact((r.stderr || r.stdout).trim().split('\n').slice(-1)[0] || '输出为空')}。模块与 WebUI 的版本可能不一致。`;
     }
+    state.at[key] = Date.now();                    // 读成功、读失败都记时间：失败时翻页不反复重试，要重试点「刷新」
   } finally {
     state.loading = false;
     render();
+    if (keyOf(cur()) !== key) load(cur());         // 读的过程中你翻到了别的页：补读那一页
   }
 }
 
@@ -389,7 +430,8 @@ function btn(act, label, o = {}) {
   return `<button type="button" class="${cls}" data-act="${act}"${o.arg ? ` data-arg="${esc(o.arg)}"` : ''}${o.disabled || o.busy ? ' disabled' : ''}>${o.busy ? `<span class="spin"></span>${esc(o.busyLabel || '执行中…')}` : esc(label)}</button>`;
 }
 const seg = (act, items, current) => `<div class="seg">${items.map(([v, label]) => `<button type="button" data-act="${act}" data-arg="${esc(v)}" aria-pressed="${String(v) === String(current)}">${esc(label)}</button>`).join('')}</div>`;
-const statusFail = (title) => head(title, state.loading ? '读取中…' : '读不到状态') + (state.loading ? '' : notice({ tone: 'error', title: '读不到状态', lines: [state.statusErr] }) + card('', btn('refresh', '重试', { primary: true })));
+const skeleton = () => card('', '<div class="skel" aria-hidden="true"><i></i><i></i><i></i><i></i></div>');
+const statusFail = (title) => head(title, state.loading ? '读取中…' : '读不到状态') + (state.loading ? skeleton() : notice({ tone: 'error', title: '读不到状态', lines: [state.statusErr] }) + card('', btn('refresh', '重试', { primary: true })));
 
 function runAgo() { const t = state.status && state.status.startedAt ? parseWhen(state.status.startedAt) : NaN; return Number.isFinite(t) ? fmtAgo(Date.now() - t) : ''; }
 const verdictHtml = (s) => (s.version.kind ? mk('na', '判不了') : s.version.verdict === 'ok' ? mk('ok', '通过') : s.version.verdict === 'deny' ? mk('bad', '拒绝') : '—');
@@ -547,13 +589,29 @@ function viewSsh() {
 
 function viewAbout() {
   const m = state.manifest;
-  if (!m) return head('关于', state.loading ? '读取中…' : '读不到 manifest.json');
-  const mo = m.module || {}, rt = m.runtime || {}, p = m.paths || {}, di = m.distro || {};
   const pairs = (list) => rows(list.map(([k, v]) => row(k, esc(v ?? '—'))));
+  // 自检：排查「卡」和「白屏」用。数字都是页面自己量的，不经过壳。
+  const q = probe.last, w = probe.worst;
+  const selfCheck = !REAL ? [['自检', '仓库预览（示例数据）里不测']]
+    : !q ? [['自检', '还没跑过命令']]
+      : [['首帧', `启动后 ${Math.round(probe.firstPaintMs)} ms`],
+        ['最近一条', trunc(q.cmd.replace(CTL, 'dsh-ctl'), 48)],
+        ['往返', `${Math.round(q.totalMs)} ms`],
+        ['调用内', `${Math.round(q.callMs)} ms`],
+        ['最大帧间隔', `${Math.round(q.maxGapMs)} ms`],
+        ['累计', `${probe.n} 次`],
+        ['最长一条', `${trunc(w.cmd.replace(CTL, 'dsh-ctl'), 32)} · 往返 ${Math.round(w.totalMs)} ms · 调用内 ${Math.round(w.callMs)} ms`],
+        // 判定看最长那一条：真机 2026-12-20 实测，最近一条常是 `cat manifest.json` 这种几十毫秒的小命令，
+        // 按它判会把「调用里停满整个往返」误说成异步（当时就误判过一回）。
+        ['判定', w.callMs >= 20 && w.callMs >= w.totalMs * 0.5 ? 'ksu.exec 同步：调用期间页面不能画、不能点' : `判不出：最长一条也只在调用里停了 ${Math.round(w.callMs)} ms`]];
+  const selfCheckCard = card('自检', pairs(selfCheck), '往返 = 从发出到拿到结果；调用内 = ksu.exec(…) 这一句本身占住页面多久；最大帧间隔 = 这期间两帧之间最长隔了多久。判定看的是最长那一条。反馈「卡」的时候请把这几行数字一起发来。');
+  if (!m) return head('关于', state.loading ? '读取中…' : '读不到 manifest.json') + (state.loading ? skeleton() : '') + selfCheckCard;
+  const mo = m.module || {}, rt = m.runtime || {}, p = m.paths || {}, di = m.distro || {};
   return head('关于', state.loading ? '读取中…' : '模块与版本')
     + card('模块', pairs([['名称', 'DSH Chroot'], ['id', mo.id], ['版本', `${mo.version} (${mo.versionCode})`], ['作者', mo.author]]))
     + card('DSH', pairs([['baked', m.baked], ['floor', m.floor], ['node_floor', m.node_floor], ['发行版', `${di.name} ${di.version} (${di.release})`]]))
     + card('运行', pairs([['rootfs', p.container_rootfs], ['访问', m.access && m.access.mode], ['DSH 端口', rt.port ? rt.port : '0（随机）'], ['SSH 端口', rt.ssh_port], ['监听', rt.host]]))
+    + selfCheckCard
     + card('外观', seg('theme', [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']], state.theme), '管理器的 WebView 不一定把深色传给页面，所以留一个手动开关。')
     + card('说明', '<p class="hint">这里只做后台管理。聊天、终端与文件在 Compose 应用里；DSH 的登录与配对在浏览器里。</p>');
 }
@@ -660,7 +718,8 @@ async function act(verb) {
   state.busy = '';
   const good = r.errno === 0 || r.errno === 10, lines = splitOut(r.stdout).lines.map(redact);
   state.notice = { tone: good ? 'info' : 'error', title: `${VERB[verb]}：${EXIT[r.errno] ?? '退出码 ' + r.errno}`, lines: good ? [] : lines.length ? lines.slice(-2) : (r.stderr ? [redact(r.stderr.trim())] : []) };
-  await load(cur());
+  state.diag = null; state.diagErr = '';             // 停启之后旧诊断作废
+  await load(cur(), true);                           // 动作之后一定重读
 }
 
 async function runDiag() {
@@ -737,7 +796,7 @@ async function sshAuth() {
   setTmpKey('');
   state.busy = '';
   state.sshNote = a.errno === 0 ? { title: '已授权', lines: splitOut(a.stdout).lines.map(redact) } : { tone: 'error', title: '没有授权', lines: [`退出码 ${a.errno}`, ...splitOut(a.stdout).lines.map(redact).slice(-1), redact((a.stderr || '').trim())].filter(Boolean) };
-  await load('ssh');
+  await load('ssh', true);                           // 授权之后一定重读
 }
 
 /* ═════════ 事件 ═════════ */
@@ -764,7 +823,7 @@ document.addEventListener('click', (e) => {
     case 'tab-jump': { const i = Number(arg); state.stack = state.stack.slice(0, i + 1); state.flash = ''; closeOverlays(); window.scrollTo(0, 0); syncHash(); render(); load(cur()); break; }
     case 'tab-close': closeOverlays(); back(); break;
     case 'theme': state.theme = arg; store.set('dsh-webui-theme', arg); applyTheme(); if (!$('#sheet').hidden) openMenu(); render(); break;
-    case 'scenario': MOCK.set(arg); state.diag = null; state.diagErr = ''; state.notice = null; state.sshNote = null; state.status = null; state.manifest = null; openMenu(); load(cur()); break;
+    case 'scenario': MOCK.set(arg); state.diag = null; state.diagErr = ''; state.notice = null; state.sshNote = null; state.status = null; state.manifest = null; state.at = {}; openMenu(); load(cur()); break;
     case 'palette-pick': { const it = paletteList[Number(arg)]; closePalette(); if (it) it.run(); break; }
     case 'dialog-yes': closeDialog(true); break;
     case 'dialog-no': closeDialog(false); break;
@@ -787,7 +846,11 @@ $('#pillInput').addEventListener('keydown', (e) => {
   else if (e.key === 'Escape') closePalette();
 });
 window.addEventListener('scroll', () => $('#bar').classList.toggle('scrolled', window.scrollY > 4), { passive: true });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !state.busy && REAL) refresh(); });
+// 回到前台：离开超过 RESUME_MS 才重读（切出去看一眼通知再回来，不该再卡一下）
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || state.busy || state.loading || !REAL) return;
+  if (Date.now() - (state.at[keyOf(cur())] || 0) > RESUME_MS) load(cur(), true);
+});
 window.addEventListener('hashchange', () => {
   const before = state.stack.join('/');
   stackFromHash();

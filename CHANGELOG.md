@@ -2,6 +2,11 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.4.1.3（未发布）
+
+- **WebUI 卡顿与首屏白屏** —— 用户报「管理器里很卡，首次进入还有很长的大白屏」（其他模块的 WebUI 没这样）。已证实：`ksu.exec` 同步占住 JS 线程（调用期间不能画、不能点；设备上的管理器 `me.yuki.fina` 2.0.6，桥接方法在返回前就把命令跑完），而页面启动时在首帧之前就调它、每翻一页又调一次 `status --json`（真机上每次约 5 秒）。现在页面每次调它之前先让出一帧（启动先出骨架）；翻页走缓存，同一份数据 5 秒内不重读、日志按「标签 + 行数」缓存；点刷新、做完动作（启停 / 授权）、离开超过 10 秒回到前台才强制重读；诊断只在点「运行诊断」时跑。「关于」页新增「自检」卡片，显示首帧时间、最近一条命令的往返 / 调用内 / 最大帧间隔、最长一条与「同步 / 异步」判定 —— 真机上每次卡多少毫秒看这几个数字（2026-12-20 真机：首帧 38 ms，最长一条在调用里停了 1617 ms）。判定按最长一条给；第一版按最近一条给，把几十毫秒的小命令误判成异步，已改。无头浏览器里用同步阻塞 300 ms 的假 `ksu.exec` 验过页面逻辑（19 项全过）。见 [docs/webui.md §6](docs/webui.md)。
+- **壳的 JSON 输出改成记录流** —— `status --json` / `diag --json` 先在 shell 里攒记录、最后交给一次 awk 转义成 JSON，`json_field` / `json_num` / `json_bool` 改单次 sed。起进程次数：沙箱里 `status --json` 258 → 57（2 个 inbox 文件）/ 330 → 63（8 个，与设备一致），`diag --json` 81 → 31，文本 `status` 59 → 48；**真机上 `dsh-ctl status --json` 约 5.1 秒 → 约 2.1 秒**，`diag --json` 1697 ms → 902 ms（root 下各 10 次）。新旧输出逐字段相同（设备上也对过），文本输出 14 个现场逐字未变，`tools/test-json.py` 三套工具 596 条全过。剩下的约 1.5 秒是文本版 `status` 也在用的采集函数与 `dsh-ctl` 的开销，暂不动。见 [docs/webui.md §5.4](docs/webui.md)。
+
 ## v1.4.0.3（未发布）
 
 - **模块 WebUI（Root 管理器端）：状态 / 起停 / 诊断 / 日志 / 层信息 / SSH 授权** —— `webroot/index.html` 单文件、无外链、不联网，经 `ksu.exec` 以 root 调壳，页面只发白名单里的命令（公钥临时文件只认页面自己刚登记的那一个），token 不上页面；DSH 网页交给浏览器。壳新增 `status --json`、`diag --json`（字段见 [docs/webui.md §5](docs/webui.md)）与 `open` 动词（暂行不带凭据，见 §7.1），`status --json` 经 `dsh-ctl` 时 cgroup 报告改走 stderr；不带 `--json` 的文本输出逐字未变（14 个现场对照过）。`manifest.json` 的 `module` 多一个 `name`。新契约测试 `tools/test-json.py`（dash / mksh / 真机 toybox 工具集，三份输出逐字段一致；顺带抓到 toybox `tr` 不认八进制范围、会删掉 JSON 字符串里的连字符）与 `tools/test-webui.py`（页面静态检查 + 白名单 / 打码纯函数）。仓库预览：`design/webui/index.html`。**设备上管理器的 WebView 未验。**

@@ -213,41 +213,57 @@ boot_write() {
     chmod 600 "$BOOT_FILE" 2>/dev/null || true
 }
 
+
+
+
+# ---------- JSON 输出（status --json / diag --json） ----------
+# 纯 shell + 一次 awk：status / diag 在层坏掉时也要能用，不能依赖 Node。
+# 文档先在 shell 里拼成一串「记录」（每行一条），最后交给 awk 一次转成 JSON：
+#   S<TAB>文本  → 按 JSON 转义后的字符串（带引号）
+#   R<TAB>原文  → 原样输出（数字 / true / false / null / 标点）
+# 为什么不逐个字段转义：真机上每个 `$(…)` + awk + tr 约 10 ms。原来的 `status --json` 要起 220 个外部命令、
+# 1.6～3.5 秒（2026-12-20 沙箱里用 /system/bin 的工具集实测），页面每翻一页都等它；改成记录流后只剩 printf + awk。
+# 文本值里不会有换行（文件名、read 读到的一行、sed 取的一行）；制表符与回车由 awk 转义，其余控制字符丢掉。
+# 转义在 awk 里做（反斜杠 → \\，引号 → \"，制表符 → \t，回车 → \r）。
+# **不要用 tr 的八进制范围去控制字符**：真机 toybox tr 不认，会把连字符 `-` 一起删掉（0.3.0-rc.2 → 0.3.0rc.2）。
+J=""
+jr() { J="${J}R	$1
+"; }                                                  # 原文
+js() { J="${J}S	$1
+"; }                                                  # 要转义的字符串
+jt() { case ${1-} in *[!0-9A-Za-z._+:-]*) js "$1" ;; *) jr "\"$1\"" ;; esac; }   # 记号：安全字符直接加引号
+jn() {                                                 # 数字：不是纯数字就 null；去掉前导零（0042 → 42，0 → 0）
+    case ${1-} in ''|*[!0-9]*) jr null; return 0 ;; esac
+    _jn=${1#"${1%%[1-9]*}"}
+    jr "${_jn:-0}"
+}
+jb() { if [ "${1-}" = 1 ]; then jr true; else jr false; fi; }
+jsn() { if [ -n "${1-}" ]; then js "$1"; else jr null; fi; }
+jcat() { J="$J${1%
+}
+"; }                                                 # 拼一段子 shell 里产出的记录
+json_out() {
+    printf '%s' "$J" | LC_ALL=C awk '
+        function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\t/, "\\t", s); gsub(/\r/, "\\r", s); gsub(/[[:cntrl:]]/, "", s); return "\"" s "\"" }
+        { if (substr($0, 1, 1) == "S") printf "%s", esc(substr($0, 3)); else printf "%s", substr($0, 3) }
+        END { printf "\n" }'
+}
+
+mark_err() { printf 'DSH_SERVICE_%s\n' "$*" >&2; }   # JSON 模式下标记走 stderr，stdout 保持纯 JSON
+
 json_field() { # $1=file $2=key（用 # 作分隔符：manifest.layers 的键里有 /）
-    sed -n "s#.*\"$2\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*#\\1#p" "$1" 2>/dev/null | head -n1
+    # 单次 sed：印出第一个匹配就 q（原来接 head -n1，每个字段多起一个进程；真机上每个外部命令约 10 ms）
+    sed -n -e "s#.*\"$2\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*#\\1#p" -e "t q" -e "b" -e ":q" -e "q" "$1" 2>/dev/null
 }
 
 json_num() { # $1=file $2=key —— 取数字字段（json_field 只认带引号的值）
-    sed -n "s#.*\"$2\"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*#\\1#p" "$1" 2>/dev/null | head -n1
+    sed -n -e "s#.*\"$2\"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*#\\1#p" -e "t q" -e "b" -e ":q" -e "q" "$1" 2>/dev/null
 }
 
 json_bool() { # $1=file $2=key —— 取 true/false（不带引号，json_field 认不出）
-    sed -n "s#.*\"$2\"[[:space:]]*:[[:space:]]*true.*#true#p;s#.*\"$2\"[[:space:]]*:[[:space:]]*false.*#false#p" "$1" 2>/dev/null | head -n1
+    sed -n -e "s#.*\"$2\"[[:space:]]*:[[:space:]]*true.*#true#p" -e "t q" \
+        -e "s#.*\"$2\"[[:space:]]*:[[:space:]]*false.*#false#p" -e "t q" -e "b" -e ":q" -e "q" "$1" 2>/dev/null
 }
-
-# ---------- JSON 输出（status --json / diag --json） ----------
-# 纯 shell + awk/tr：status / diag 在层坏掉时也要能用，不能依赖 Node。
-# 字符串按 JSON 转义：\ " 与控制字符；换行变 \n；其余控制字符丢掉（NUL 在 shell 变量里存不下）。
-# 末尾补一个 \037 当哨兵：awk 不会为结尾的换行多出一条空记录，哨兵让它把那个换行补回来。
-# 控制字符交给 tr -d '[:cntrl:]'，**不要写八进制范围**（\000-\010 这种）：
-# 真机的 toybox tr 不认八进制转义的范围，会把范围两端之外的字符一起删掉 ——
-# 实测 `tr -d '\000-\010\013\014\016-\036'` 会把连字符 `-` 也删了（版本号 0.3.0-rc.2 → 0.3.0rc.2）。
-# （2026-12-19 沙箱里用 /system/bin 的工具集跑出来的；CI 的 GNU tr 没这毛病，所以测试要单独覆盖 toybox。）
-JSON_US=$(printf '\037')
-j_str() { # $1 -> 带双引号的 JSON 字符串
-    printf '"%s"' "$(printf '%s\037' "${1-}" | LC_ALL=C awk '
-        BEGIN { RS = "\n"; ORS = "" }
-        { if (NR > 1) print "\\n"; gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); gsub(/\r/, "\\r"); print }' | tr -d '[:cntrl:]')"
-}
-j_tok() { # 只含安全字符的记号（版本号 / 哈希 / 枚举）直接加引号，含别的字符就退回完整转义
-    case ${1-} in *[!0-9A-Za-z._+:-]*) j_str "$1" ;; *) printf '"%s"' "$1" ;; esac
-}
-j_num() { # $1 -> JSON 数字；不是纯数字就 null（去掉前导零，避免 010 这种非法 JSON）
-    case ${1-} in ''|*[!0-9]*) printf 'null' ;; 0*) printf '0' ;; *) printf '%s' "${1#"${1%%[1-9]*}"}" ;; esac
-}
-j_bool() { if [ "${1-}" = "1" ]; then printf 'true'; else printf 'false'; fi; }
-j_str_or_null() { if [ -n "${1-}" ]; then j_str "$1"; else printf 'null'; fi; }
-mark_err() { printf 'DSH_SERVICE_%s\n' "$*" >&2; }   # JSON 模式下标记走 stderr，stdout 保持纯 JSON
 
 first_match() { # $1=glob -> 第一个真实存在的文件
     for _f in $1; do
@@ -1218,12 +1234,9 @@ do_status() {
 }
 
 # status --json：与文本版同一批事实，字段见 docs/webui.md §5.2。不含 token。
+# 缺值一律 null（不拿空串冒充）：module / manifest / layer.name / active / layers[].version|sha256|pinned
 do_status_json() {
     _mf=${MANIFEST_FILE:-}
-    _mod=null
-    if [ -n "$_mf" ]; then
-        _mod="{\"id\":$(j_str "$(json_field "$_mf" id)"),\"name\":$(j_str "$(json_field "$_mf" name)"),\"version\":$(j_str "$(json_field "$_mf" version)"),\"versionCode\":$(j_num "$(json_num "$_mf" versionCode)")}"
-    fi
     _layer=$(active_layer) || _layer=""
     if [ -z "$_layer" ]; then
         if _raw=$(active_raw) && [ -n "$_raw" ]; then _layer=$_raw; _lstate=invalid; else _lstate=none; fi
@@ -1245,24 +1258,48 @@ do_status_json() {
     _brok=0; bridge_ok && _brok=1
     _lrw=0; [ -f "$RUN_DIR/layers-rw" ] && _lrw=1
     version_collect
-
-    # 已授权公钥：类型 + 注释 + base64 末 12 位（不整把吐）
-    _keys=""
-    if [ -f "$SSH_STATE_DIR/authorized_keys" ]; then
-        _keys=$(while IFS=' 	' read -r _kt _kb _kc; do
-            case $_kt in ''|'#'*) continue ;; esac
-            printf '{"type":%s,"comment":%s,"id":%s},' "$(j_tok "$_kt")" "$(j_str "$_kc")" "$(j_tok "$(printf '%s' "$_kb" | tail -c 12)")"
-        done <"$SSH_STATE_DIR/authorized_keys")
-    fi
-    # 壳没登记的挂载（相对 rootfs）
     _rf=$(rt_container_rootfs)
-    _fm=$(rt_foreign_mounts "$_rf" | while IFS= read -r _m; do
-        [ -n "$_m" ] || continue
-        printf '%s,' "$(j_str "${_m#"$_rf"}")"
-    done)
-    # 四层
     _active=$(active_raw 2>/dev/null) || _active=""
-    _lj=""
+
+    J=""
+    jr '{"schema":1,"module":'
+    if [ -n "$_mf" ]; then
+        jr '{"id":'; js "$(json_field "$_mf" id)"; jr ',"name":'; js "$(json_field "$_mf" name)"
+        jr ',"version":'; js "$(json_field "$_mf" version)"; jr ',"versionCode":'; jn "$(json_num "$_mf" versionCode)"; jr '}'
+    else
+        jr null
+    fi
+    jr ',"root":'; js "$DSH_ROOT"
+    jr ',"node":{"state":'; jt "$_nstate"; jr '},"layer":{"name":'; jsn "$_layer"; jr ',"state":'; jt "$_lstate"; jr '},"manifest":'; jsn "$_mf"
+    # 版本闸门：kind 非空（读不到 manifest / 闸门库）时 verdict 为空，页面按 kind 显示「判不了」
+    jr ',"version":{"kind":'; js "$VS_KIND"; jr ',"verdict":'; jt "$VS_VERDICT"; jr ',"reason":'; jt "$VS_REASON"
+    jr ',"installed":'; jt "$VS_INSTALLED"; jr ',"floor":'; jt "$VS_FLOOR"; jr ',"baked":'; jt "$VS_BAKED"; jr ',"safeMode":'; jb "$VS_SAFE"
+    jr ',"node":'; jt "$VS_NODE"; jr ',"nodeState":'; jt "$VS_NODE_STATE"; jr ',"note":'; js "$VS_NOTE"; jr '}'
+    jr ',"dsh":{"running":'; jb "$_alive"; jr ',"pid":'; jn "$_pid"; jr '},"runtime":{"configured":'; jt "$DSH_RUNTIME"
+    jr ',"actual":'; jsn "$_rt_act"; jr ',"stale":'; jb "$_stale"; jr '}'
+    jr ',"workspace":{"exists":'; jb "$_wse"; jr ',"host":'; js "$DSH_WS_HOST"; jr ',"container":'; js "$RT_WS_IN"; jr '}'
+    jr ',"ssh":{"state":'; jt "$_sshstate"; jr ',"pid":'; jn "$_sshpid"; jr ',"port":'; jn "$_sshport"; jr ',"keys":['
+    # 已授权公钥：类型 + 注释 + base64 末 12 位（不整把吐）
+    if [ -f "$SSH_STATE_DIR/authorized_keys" ]; then
+        _keys=$(J=""; _sep=""; while IFS=' 	' read -r _kt _kb _kc; do
+            case $_kt in ''|'#'*) continue ;; esac
+            jr "$_sep"; _sep=','
+            _kid=$_kb; [ "${#_kb}" -gt 12 ] && _kid=${_kb#"${_kb%????????????}"}
+            jr '{"type":'; jt "$_kt"; jr ',"comment":'; js "$_kc"; jr ',"id":'; jt "$_kid"; jr '}'
+        done <"$SSH_STATE_DIR/authorized_keys"; printf '%s' "$J")
+        jcat "$_keys"
+    fi
+    jr ']},"bridge":{"installed":'; jb "$_brok"; jr '},"layersRw":'; jb "$_lrw"; jr ',"foreignMounts":['
+    # 壳没登记的挂载（相对 rootfs）
+    _fm=$(rt_foreign_mounts "$_rf" | { J=""; _sep=""; while IFS= read -r _m; do
+        [ -n "$_m" ] || continue
+        jr "$_sep"; _sep=','; js "${_m#"$_rf"}"
+    done; printf '%s' "$J"; })
+    jcat "$_fm"
+    jr '],"port":'; jn "$_port"; jr ',"dshJsonStale":'; jb "$_stale"; jr ',"startedAt":'; jsn "$_started"
+    jr ',"bootstrap":'; jt "$(boot_state)"; jr ',"mode":"local","active":'; jsn "$_active"; jr ',"layers":['
+    # 四层
+    _sep=""
     for _pair in "node node" "dsh dsh-${_active}" "ssh ssh" "bridge bridge"; do
         _kind=${_pair%% *}; _ldir=${_pair#* }
         _lver=""; _lsha=""; _lst=missing; _lpin=""; _lmatch=null
@@ -1275,35 +1312,22 @@ do_status_json() {
                 if [ "$_lpin" = "$_lsha" ]; then _lmatch=true; else _lmatch=false; fi
             fi
         fi
-        _lj="$_lj{\"kind\":\"$_kind\",\"dir\":$(j_str "$_ldir"),\"state\":\"$_lst\",\"version\":$(j_str_or_null "$_lver"),\"sha256\":$(j_str_or_null "$_lsha"),\"pinned\":$(j_str_or_null "$_lpin"),\"match\":$_lmatch},"
+        jr "$_sep"; _sep=','
+        jr '{"kind":'; jt "$_kind"; jr ',"dir":'; js "$_ldir"; jr ',"state":'; jt "$_lst"; jr ',"version":'; jsn "$_lver"
+        jr ',"sha256":'; jsn "$_lsha"; jr ',"pinned":'; jsn "$_lpin"; jr ',"match":'; jr "$_lmatch"; jr '}'
     done
-    # inbox
-    _ib=""
+    jr '],"inbox":['
+    _sep=""
     for _f in "$INBOX_DIR"/*; do
         [ -f "$_f" ] || continue
-        _fs=$(stat -c '%s' "$_f" 2>/dev/null) || _fs=""
-        _fm2=$(stat -c '%y' "$_f" 2>/dev/null | cut -c1-16) || _fm2=""
-        _ib="$_ib{\"name\":$(j_str "${_f##*/}"),\"size\":$(j_num "$_fs"),\"mtime\":$(j_str "$_fm2")},"
+        _st=$(stat -c '%s %y' "$_f" 2>/dev/null) || _st=""
+        _fs=${_st%% *}
+        _mt=""; [ -n "$_st" ] && _mt=${_st#* }; _mt=${_mt%:*}      # 「2026-12-19 20:38:12.1 +0800」→「2026-12-19 20:38」
+        jr "$_sep"; _sep=','
+        jr '{"name":'; js "${_f##*/}"; jr ',"size":'; jn "$_fs"; jr ',"mtime":'; js "$_mt"; jr '}'
     done
-
-    # 缺值一律 null（不拿空串冒充）：module / manifest / layer.name / active / layers[].version|sha256|pinned
-    printf '{"schema":1,"module":%s,"root":%s,' "$_mod" "$(j_str "$DSH_ROOT")"
-    printf '"node":{"state":"%s"},"layer":{"name":%s,"state":"%s"},"manifest":%s,' \
-        "$_nstate" "$(j_str_or_null "$_layer")" "$_lstate" "$(j_str_or_null "$_mf")"
-    # kind：manifest / 闸门库缺失时 verdict 为空，页面按 kind 显示「判不了」
-    printf '"version":{"kind":%s,"verdict":"%s","reason":%s,"installed":%s,"floor":%s,"baked":%s,"safeMode":%s,"node":%s,"nodeState":"%s","note":%s},' \
-        "$(j_str "$VS_KIND")" "$VS_VERDICT" "$(j_tok "$VS_REASON")" "$(j_tok "$VS_INSTALLED")" "$(j_tok "$VS_FLOOR")" "$(j_tok "$VS_BAKED")" "$(j_bool "$VS_SAFE")" "$(j_tok "$VS_NODE")" "$VS_NODE_STATE" "$(j_str "$VS_NOTE")"
-    printf '"dsh":{"running":%s,"pid":%s},"runtime":{"configured":%s,"actual":%s,"stale":%s},' \
-        "$(j_bool "$_alive")" "$(j_num "$_pid")" "$(j_tok "$DSH_RUNTIME")" "$(j_str_or_null "$_rt_act")" "$(j_bool "$_stale")"
-    printf '"workspace":{"exists":%s,"host":%s,"container":%s},' \
-        "$(j_bool "$_wse")" "$(j_str "$DSH_WS_HOST")" "$(j_str "$RT_WS_IN")"
-    printf '"ssh":{"state":"%s","pid":%s,"port":%s,"keys":[%s]},' \
-        "$_sshstate" "$(j_num "$_sshpid")" "$(j_num "$_sshport")" "${_keys%,}"
-    printf '"bridge":{"installed":%s},"layersRw":%s,"foreignMounts":[%s],' \
-        "$(j_bool "$_brok")" "$(j_bool "$_lrw")" "${_fm%,}"
-    printf '"port":%s,"dshJsonStale":%s,"startedAt":%s,"bootstrap":%s,"mode":"local","active":%s,' \
-        "$(j_num "$_port")" "$(j_bool "$_stale")" "$(j_str_or_null "$_started")" "$(j_tok "$(boot_state)")" "$(j_str_or_null "$_active")"
-    printf '"layers":[%s],"inbox":[%s]}\n' "${_lj%,}" "${_ib%,}"
+    jr ']}'
+    json_out
     mark_err "STATUS ok"
     return 0
 }
@@ -1833,10 +1857,14 @@ diag_has() {
     return 1
 }
 
-# 一条证据：文本模式打一行（与旧版逐字相同）；JSON 模式攒成数组的一段
+
+# 一条证据：文本模式打一行（与旧版逐字相同）；JSON 模式往记录流里加一条
 diag_ev() { # $1=键 $2=ok|bad|na $3=文本
     if [ "$DIAG_JSON" = 1 ]; then
-        DIAG_EV="$DIAG_EV{\"key\":\"$1\",\"mark\":\"$2\",\"text\":$(j_str "$3")},"
+        if [ -n "$DIAG_EV" ]; then jr ','; fi
+        jr '{"key":'; jt "$1"; jr ',"mark":'; jt "$2"; jr ',"text":'; js "$3"; jr '}'
+        # 证据单独攒在 DIAG_EV 里（diag_json_out 收尾时 J 要清空重写）；别拿它当「有没有」的标志位用
+        DIAG_EV="$DIAG_EV$J"; J=""
         return 0
     fi
     case $2 in
@@ -1847,10 +1875,11 @@ diag_ev() { # $1=键 $2=ok|bad|na $3=文本
     printf '%-9s : %s %s\n' "$1" "$_dm" "$3"
 }
 
+
 # 无法判读（退出码 2）。JSON 模式输出 {"schema":1,"error":…}，标记走 stderr
 diag_fail() { # $1=标记后缀 $2=文本
     if [ "$DIAG_JSON" = 1 ]; then
-        printf '{"schema":1,"error":%s}\n' "$(j_str "$2")"
+        J=""; jr '{"schema":1,"error":'; js "$2"; jr '}'; json_out
         mark_err "DIAG $1"
     else
         say "$2"
@@ -1859,35 +1888,41 @@ diag_fail() { # $1=标记后缀 $2=文本
     return 2
 }
 
-# diag --json 的收尾：命中与签名各攒一段，输出一个对象
+
+# diag --json 的收尾：命中与签名各攒一段记录，输出一个对象（字段见 docs/webui.md §5.3）
 diag_json_out() { # $1=rootfs
     _hits=""; _sigs=""; _note="没发现已知故障（表里任何一条都没命中）。"
     if [ -n "$DIAG_HIT" ]; then
         _note="（只列命中的签名；一条都没列 = 这些证据的组合还没登记，按「自证」逐条确认，别猜）"
-        _hits=$(emit_errors | while IFS='|' read -r _c _l _st _t _exp _fix _probe; do
+        _hits=$(emit_errors | { J=""; _sep=""; while IFS='|' read -r _c _l _st _t _exp _fix _probe; do
             [ -n "$_c" ] || continue
             diag_has "$_c" || continue
-            printf '{"code":%s,"layer":%s,"status":%s,"title":%s,"fix":%s,"probe":%s,"expect":%s},' \
-                "$(j_tok "$_c")" "$(j_tok "$_l")" "$(j_tok "$_st")" \
-                "$(j_str "$_t")" "$(j_str "$_fix")" "$(j_str "$_probe")" "$(j_str "$_exp")"
-        done)
-        _sigs=$(emit_signatures | while IFS='|' read -r _sid _when _vd _nx; do
+            jr "$_sep"; _sep=','
+            jr '{"code":'; jt "$_c"; jr ',"layer":'; jt "$_l"; jr ',"status":'; jt "$_st"
+            jr ',"title":'; js "$_t"; jr ',"fix":'; js "$_fix"; jr ',"probe":'; js "$_probe"; jr ',"expect":'; js "$_exp"; jr '}'
+        done; printf '%s' "$J"; })
+        _sigs=$(emit_signatures | { J=""; _sep=""; while IFS='|' read -r _sid _when _vd _nx; do
             [ -n "$_sid" ] || continue
             _miss=""
             for _c in $_when; do
                 diag_has "$_c" || _miss=1
             done
             [ -n "$_miss" ] && continue
-            printf '{"id":%s,"verdict":%s,"next":%s},' "$(j_tok "$_sid")" "$(j_str "$_vd")" "$(j_str "$_nx")"
-        done)
+            jr "$_sep"; _sep=','
+            jr '{"id":'; jt "$_sid"; jr ',"verdict":'; js "$_vd"; jr ',"next":'; js "$_nx"; jr '}'
+        done; printf '%s' "$J"; })
     fi
     _dj_act=$(runtime_actual 2>/dev/null) || _dj_act=""
     _dj_stale=0
     if [ -n "$_dj_act" ] && ! pid_alive; then _dj_stale=1; fi
-    printf '{"schema":1,"subject":{"root":%s,"rootfs":%s,"runtime":{"configured":%s,"actual":%s,"stale":%s}},' \
-        "$(j_str "$DSH_ROOT")" "$(j_str "$1")" "$(j_tok "$DSH_RUNTIME")" "$(j_str_or_null "$_dj_act")" "$(j_bool "$_dj_stale")"
-    printf '"evidence":[%s],"hits":[%s],"signatures":[%s],"clean":%s,"note":%s}\n' \
-        "${DIAG_EV%,}" "${_hits%,}" "${_sigs%,}" "$([ -z "$DIAG_HIT" ] && echo true || echo false)" "$(j_str "$_note")"
+    J=""
+    jr '{"schema":1,"subject":{"root":'; js "$DSH_ROOT"; jr ',"rootfs":'; js "$1"
+    jr ',"runtime":{"configured":'; jt "$DSH_RUNTIME"; jr ',"actual":'; jsn "$_dj_act"; jr ',"stale":'; jb "$_dj_stale"; jr '}}'
+    jr ',"evidence":['; jcat "$DIAG_EV"
+    jr '],"hits":['; jcat "$_hits"; jr '],"signatures":['; jcat "$_sigs"; jr '],"clean":'
+    if [ -z "$DIAG_HIT" ]; then jr true; else jr false; fi
+    jr ',"note":'; js "$_note"; jr '}'
+    json_out
     if [ -z "$DIAG_HIT" ]; then
         mark_err "DIAG clean"; return 0
     fi
