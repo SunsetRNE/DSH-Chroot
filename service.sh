@@ -480,12 +480,14 @@ rt_busybox() {
 # 挂载表：生产读 /proc/mounts；DSH_MOUNTS_FILE 是测试缝（CI 里没有真挂载可造）
 MOUNTS_FILE=${DSH_MOUNTS_FILE:-/proc/mounts}
 
-rt_is_ro() { # $1=挂载点 -> 0=确实 ro
-    # 同一挂载点可能有多行：remount,ro,bind 常在旧的 rw bind 之上再叠一层 ro。
-    # /proc/mounts 按挂载先后排，**最后一行才是当前生效的那层** —— 取 tail，不取 head。
-    _f=$(grep " $1 " "$MOUNTS_FILE" 2>/dev/null | tail -n1 | cut -d' ' -f4)
-    case ",$_f," in *,ro,*) return 0 ;; esac
-    return 1
+rt_is_ro() { # $1=挂载点 -> 0=生效的那层确实只读
+    # 生效层 = 这个路径上最上面那条挂载。**不能按 /proc/mounts 的行序猜**：同一挂点多行时，内核会把
+    # 新挂载插到已有叠层的下面、再把旧层挪到新层上面（真机 2026-12-21：node 挂点 17 行，最后一行是
+    # 被挡在下面的旧层）—— 按行取会把「其实只读」判成 rw。直接问内核这个目录能不能写：只读挂载上
+    # access(W_OK) 一律 EROFS，root 也一样。路径不存在算「不是只读」，由调用方按 bind 失败处理。
+    [ -e "$1" ] || return 1
+    [ -w "$1" ] && return 1
+    return 0
 }
 
 # rootfs 下「不是本壳挂的」挂载点。chroot-distro 的 android-bind 默认 enable：
@@ -510,17 +512,14 @@ rt_foreign_summary() { # $1=rootfs
 }
 
 rt_make_ro() { # $1=挂载点
-    # toybox 的 `-o bind,ro` 与 `-o remount,ro,bind` 都是**静默失败**（实测仍 rw），
-    # 只有 busybox 的 `remount,ro,bind` 真的生效 → 必须挂完再验，不信返回值。
-    mount -o remount,ro,bind "$1" 2>/dev/null || true
-    rt_is_ro "$1" && return 0
-    mount -o remount,ro "$1" 2>/dev/null || true
-    rt_is_ro "$1" && return 0
+    # 只做**按挂载**的只读重挂（内核 MS_REMOUNT|MS_BIND），绝不碰超级块。
+    # toybox 的 `-o remount,ro,bind` 与 `-o remount,ro` 落到内核都是**超级块级** remount（真机在私有
+    # tmpfs 上实测：整块 tmpfs 变只读）—— 层挂在 /data 上，哪次成功了整台设备的 /data 就只读了。
+    # busybox 的 `remount,ro,bind` 才是按挂载的。挂完必须验，不信返回值；没有 busybox 就如实失败。
     _bb=$(rt_busybox) || _bb=""
-    if [ -n "$_bb" ]; then
-        "$_bb" mount -o remount,ro,bind "$1" 2>/dev/null || true
-        rt_is_ro "$1" && return 0
-    fi
+    [ -n "$_bb" ] || return 1
+    "$_bb" mount -o remount,ro,bind "$1" 2>/dev/null || true
+    rt_is_ro "$1" && return 0
     return 1
 }
 

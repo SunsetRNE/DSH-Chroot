@@ -148,6 +148,11 @@ def mk_good(root, dsh_json=True):
     """两层齐 + manifest 对齐 + rootfs 的 /dev/null 借 symlink 指向真字符设备。"""
     for d in ("base/node", "base/dsh-" + LAYER, "run", "log", "rootfs/dev/pts"):
         os.makedirs(os.path.join(root, d), exist_ok=True)
+    # 层挂载点：只读判定现在问内核（test -w），测试里没有真挂载，就用目录权限模拟「只读层」
+    # （非 root 下 555 ≡ 只读挂载；这套测试本来就按应用 uid 设计，root 下模式位挡不住 root）
+    for d in ("rootfs/opt/dsh/node", "rootfs/opt/dsh/current"):
+        os.makedirs(os.path.join(root, d), exist_ok=True)
+    os.chmod(os.path.join(root, "rootfs/opt/dsh/current"), 0o555)
     w(os.path.join(root, "base/node/.layer"),
       '{"name":"node","version":"26.15.0","sha256":"%s"}\n' % NODE_SHA)
     w(os.path.join(root, "base/dsh-%s/.layer" % LAYER),

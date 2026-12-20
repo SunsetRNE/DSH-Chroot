@@ -2,6 +2,13 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.5.1.4（未发布）
+
+- **只读层的判定改问内核** —— 真机 2026-12-21：一次探针在容器里做了 `unshare -m` + `mount --bind / /`（挂载传播不变），rootfs 自绑漏回宿主命名空间并叠乘（1→3→7→15 条），壳的 10 个挂点于是各叠了 17 行。旧 `rt_is_ro` 取 `/proc/mounts` 同一挂点的最后一行，而叠层时内核会把新挂载插到旧层下面、再把旧层挪上去，最后一行不是生效层 —— 生效层其实已经是 ro，日志却报「只读挂载失败」、写 `run/layers-rw`、`diag` 报 `E-L1C-MNT-001`。现在直接问内核这个目录能不能写（`test -w`：只读挂载上 `access(W_OK)` 一律 EROFS，root 也一样），不再按行序猜。
+- **只读重挂不再碰超级块** —— `rt_make_ro` 原来每次启动都先试 toybox 的 `-o remount,ro,bind` 与 `-o remount,ro`；这两条落到内核是**超级块级** remount（私有 tmpfs 上实测：整块 tmpfs 变只读、挂载行不变）。层挂在 `/data` 上，这两次调用在这台设备上没成功过，但哪次成功了整台设备的 `/data` 就只读。现在只调 busybox 的按挂载 `remount,ro,bind`，挂完照旧验；没有 busybox 就如实失败并记账。
+- **测试** —— `test-service` 新增 11p 节 13 条（判定不看挂载表、只调 busybox、没有 busybox 时一次 mount 都不调、函数体里不许有直接调 `mount` 的 remount），dash 与 mksh 两端 229/229；`test-diag` 的 3d 节从「按最后一行判」改成「只问内核」（两端各 25/25）；`test-json` 的夹具用不可写目录模拟只读层（596/0）。整套门禁 23 步全绿。
+- **真机** —— 设备上那 15 条自绑与 170 行挂载已清掉（`/sdcard/cccodroid/dsh-verify/mnt-restore.sh`），容器重新起后 10 条挂载、4 个层 ro、`diag clean`。修好的壳在真机上复验过（`/sdcard/cccodroid/dsh-verify/mnt-verify-fix.sh`）：私有 tmpfs 上以 root + `/system/bin/sh` 实测「单层 rw → rw、按挂载重挂成 ro → ro、ro 在下 rw 在上 → rw」；换上修好的壳起真容器，10 条挂载、4 个层 ro、无 `layers-rw` 记账、日志里没有「只读挂载失败」、`diag clean`；验完换回设备原来的 1.4.2.4 壳（sha256 与换前一致）。
+
 ## v1.5.0.4（未发布）
 
 - **两个变体：默认审批 / 默认不审批** —— 用户 2026-12-21 定：同一个模块 id 出两个互斥的 zip，只差默认审批方式与更新渠道。`DSH-Chroot-<version>.zip`（approval）把 `runtime.permission_mode=workspace-write` 传给容器里的 dsh，行为与以前相同（DSH 的出厂默认：沙箱 workspace-write + 审批 ask）；`DSH-Chroot-<version>-fullaccess.zip` 传 `danger-full-access`（全权限 + 不审批）。DSH 用 `DSH_PERMISSION_MODE` 这一个变量同时决定沙箱模式与审批策略（`dsh-base/cordis.patch.yml`），所以壳只需按 manifest 传一个环境变量：`rt_runtime_opts` 读 `runtime.permission_mode`（只放行 DSH 认得的三个值），`rt_perm_env` 在正式启动那一处 `env -i` 里给出；值不合法就不传（空串会被 DSH 当成模式名用）。变体表 `tools/variants.py` 是唯一真源，`gen-version.py` 与 `build-module.py` 共用；两个渠道 `update.json` / `update-fullaccess.json` 都与真源强校验（`version` / `versionCode` 相等、`zipUrl` 文件名带对后缀）；`module.prop` 的 `updateJson` 各指各的渠道。模块 `id` / `name` / `version` / `versionCode` 两个变体完全相同。见 [docs/versioning.md §13](docs/versioning.md)。

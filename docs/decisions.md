@@ -1476,6 +1476,8 @@ DSHA 的虚拟屏用手握手的**令牌**：
 | 只读 bind | toybox `mount -o bind,ro` 与 `-o remount,ro,bind` **返回 0 但 flags 仍是 `rw`**（静默失败）；busybox `remount,ro,bind` 才真的 `ro`，写入 `EROFS` |
 | 停止 | 按进程组 `TERM` → 10 s → `KILL`；停后 `mount | grep rootfs` = **0**、pid 消失、`dsh.json` 删除 |
 
+> **2026-12-21 复测**：toybox 的 `-o remount,ro,bind <挂载点>` 与 `-o remount,ro` 落到内核是**超级块级** remount（私有 tmpfs 上实测：整块 tmpfs 变只读、挂载行不变），不是上表说的「静默失败」。在 `/data` 上这两次调用没成功过（设备一直可写），但只要成功一次，整台设备的 `/data` 就只读。壳已不再发这两种调用，见决定 D 的补记。
+
 ### 决定 A：容器内布局固定，不随版本漂
 
 ```
@@ -1514,8 +1516,8 @@ ADR-016 里的 `shared` / `inbox` / `log` / `agents` / `/mnt/public` **暂不挂
 
 ### 决定 D：只读**必须验**，验不过要喊出来
 
-`mount` 的返回值不可信（见上表）。所以 `rt_make_ro` 挂完读 `/proc/mounts` 的 flags：
-toybox 两种写法 → busybox → 仍不行则写 `run/layers-rw`，`status` 显式打印
+`mount` 的返回值不可信（见上表）。所以 `rt_make_ro` 挂完要验：只调 busybox 的按挂载 `remount,ro,bind`，
+然后用 `test -w` 问内核这个目录能不能写；仍不行则写 `run/layers-rw`，`status` 显式打印
 `layers : rw（只读挂载失败：版本层完整性保护缺失）`。**不静默降级**，也不因此拒绝启动（先在日志里留证，后续版本再收严）。
 
 > **2026-12-16（审计 #6）**：`rt_is_ro` 原来只读 `/proc/mounts` 里同一挂载点的**第一行**。`remount,ro,bind`
@@ -1523,6 +1525,12 @@ toybox 两种写法 → busybox → 仍不行则写 `run/layers-rw`，`status` �
 > 现改为取**最后一行**（生效的那层），`verify-runtime.sh` 同步。**待真机复核**：跑一次
 > `grep ' /opt/dsh/current ' /proc/mounts` 看是不是两行（rw 在前、ro 在后）；若是，上表「toybox 静默失败」
 > 的结论需要重新验证 —— 它可能只是读错了行。
+
+> **2026-12-21（叠挂载事件）**：上一条补记的「取最后一行」也不成立 —— 同一挂点多行时，内核会把新挂载插到
+> 旧叠层下面、再把旧层挪到新层上面，最后一行是被挡在下面的旧层（真机：node 挂点 17 行，生效层是 ro，
+> 按最后一行判成 rw，日志、`status`、`diag` 一起误报）。`rt_is_ro` 改为直接问内核这个目录能不能写
+> （`test -w`；只读挂载上 `access(W_OK)` 一律 EROFS，root 也一样）。`rt_make_ro` 同时删掉两次 toybox 的
+> 超级块级 remount（见上表复测），只留 busybox 的按挂载 `remount,ro,bind`。
 
 ### 决定 E：退出码 `60` = 运行时未就绪
 

@@ -33,7 +33,7 @@
 | code | 症状 | 状态 |
 |---|---|---|
 | `E-L1C-DEV-001` | 容器 /dev 不可信（null 是普通文件 / 没有 ptmx） | verified |
-| `E-L1C-MNT-001` | 只读 bind 其实是 rw（toybox 静默失败） | verified |
+| `E-L1C-MNT-001` | 只读 bind 其实是 rw（只读重挂没生效） | verified |
 | `E-L1C-MNT-002` | 容器里有壳没登记的宿主挂载（android-bind） | verified |
 | `E-L1C-PTY-001` | PTY 不可用（out of pty devices / pts 目录空） | verified |
 
@@ -81,14 +81,14 @@
 - **易误判**：哈希校验、tree.sha256 全都通过，功能却是死的
 - **相关**：ADR-029
 
-### `E-L1C-MNT-001` 只读 bind 其实是 rw（toybox 静默失败）
+### `E-L1C-MNT-001` 只读 bind 其实是 rw（只读重挂没生效）
 
 - **症状**：层目录挂上了，但容器里能改 /opt/dsh/current；AI 可以改自己的运行时
-- **探针**：`grep ' /opt/dsh/current ' /proc/mounts | cut -d' ' -f4`
-- **期望**：以 ro, 开头
-- **根因**：toybox 的 `mount -o bind,ro` 与 `-o remount,ro,bind` 返回 0 但不带 MS_RDONLY；只有 busybox 的 remount,ro,bind 生效
-- **处置**：service.sh 的 rt_make_ro：toybox 两种写法 → busybox → 仍失败则写 run/layers-rw 并在 status 显式报
-- **易误判**：看 mount 的退出码会以为成功了
+- **探针**：`test -w /data/local/chroot-distro/ubuntu/opt/dsh/current; echo "rc=$?"`
+- **期望**：rc=1（只读挂载上 test -w 为假，root 也一样）
+- **根因**：busybox 的 remount,ro,bind 没生效 —— 没有 busybox；或挂载点已经叠了多层（busybox 1.36.1.1 在两层叠挂的私有 tmpfs 上实测段错误退出）
+- **处置**：service.sh 的 rt_make_ro 只调 busybox 的按挂载 remount,ro,bind，挂完用 test -w 验；仍失败则写 run/layers-rw 并在 status 显式报
+- **易误判**：① 看 mount 的退出码会以为成功了；② 按 /proc/mounts 的行序判 —— 同一挂点多行时最后一行不是生效层（2026-12-21 真机：17 行，生效层是 ro，按最后一行判成 rw）
 - **相关**：ADR-009 · ADR-029
 
 ### `E-L1C-MNT-002` 容器里有壳没登记的宿主挂载（android-bind）

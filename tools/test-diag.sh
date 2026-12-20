@@ -150,26 +150,33 @@ else
 fi
 
 echo
-echo '== 3d) 同一挂载点多行（remount,ro,bind 叠在旧 rw 之上）：看最后一行，也就是生效的那层 =='
+echo '== 3d) 层只读的判定只问内核：挂载表里同一挂点多行、最后一行是 rw 也不影响结论（2026-12-21）=='
+# 旧版按 /proc/mounts 最后一行判，叠层时最后一行不是生效层（真机：17 行，生效层是 ro，判成 rw）。
+# 现在 rt_is_ro 用 test -w 问内核；测试里没有真挂载，就用目录权限模拟「只读 / 可写」（非 root 下 555 ≡ 只读）。
 mk_good "$T/I"
 S "$T/I"        # 有进程在跑，端口那项才是 ✓（否则 rc 被旧记录那项占掉）
-printf '%s\n' \
-    "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 rw 0 0" \
-    "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 ro 0 0" >"$T/I/mounts"
-_out=$(DSH_ROOT="$T/I" DSH_MOUNTS_FILE="$T/I/mounts" sh "$SVC" diag 2>&1); _rc=$?
-if [ "$_rc" -eq 0 ] && has "$_out" "current 是 ro"; then
-    _ok "rw 在前、ro 在后：生效层是 ro → ✓"
+mkdir -p "$T/I/rootfs/opt/dsh/current"
+if [ "$(id -u)" -eq 0 ]; then
+    _ok "（root 下模式位挡不住 root，本节跳过；真机验证见 CHANGELOG）"
 else
-    _no "叠加挂载（rw→ro）" "rc=$_rc: $_out"
-fi
-printf '%s\n' \
-    "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 ro 0 0" \
-    "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 rw 0 0" >"$T/I/mounts"
-_out=$(DSH_ROOT="$T/I" DSH_MOUNTS_FILE="$T/I/mounts" sh "$SVC" diag 2>&1); _rc=$?
-if [ "$_rc" -eq 1 ] && has "$_out" "E-L1C-MNT-001" && has "$_out" "current 是 rw"; then
-    _ok "ro 在前、rw 在后：生效层是 rw → 命中 E-L1C-MNT-001"
-else
-    _no "叠加挂载（ro→rw）" "rc=$_rc: $_out"
+    printf '%s\n' \
+        "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 rw 0 0" \
+        "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 ro 0 0" \
+        "/dev/block/dm-0 $T/I/rootfs/opt/dsh/current ext4 rw 0 0" >"$T/I/mounts"
+    chmod 555 "$T/I/rootfs/opt/dsh/current"
+    _out=$(DSH_ROOT="$T/I" DSH_MOUNTS_FILE="$T/I/mounts" sh "$SVC" diag 2>&1); _rc=$?
+    if [ "$_rc" -eq 0 ] && has "$_out" "current 是 ro"; then
+        _ok "目录只读、挂载表三行且最后一行是 rw → 仍判 ro"
+    else
+        _no "只读层被挂载表的最后一行带偏" "rc=$_rc: $_out"
+    fi
+    chmod 755 "$T/I/rootfs/opt/dsh/current"
+    _out=$(DSH_ROOT="$T/I" DSH_MOUNTS_FILE="$T/I/mounts" sh "$SVC" diag 2>&1); _rc=$?
+    if [ "$_rc" -eq 1 ] && has "$_out" "E-L1C-MNT-001" && has "$_out" "current 是 rw"; then
+        _ok "目录可写、挂载表最后一行是 ro → 仍判 rw，命中 E-L1C-MNT-001"
+    else
+        _no "可写层被挂载表的最后一行带偏" "rc=$_rc: $_out"
+    fi
 fi
 X "$T/I"
 

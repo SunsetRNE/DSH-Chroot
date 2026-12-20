@@ -1882,6 +1882,73 @@ fi
 rm -rf "$T16" 2>/dev/null || true
 
 echo
+echo "== 11p) 只读层：判定问内核（不按 /proc/mounts 的行序猜）；只读重挂只走 busybox 的按挂载 remount（2026-12-21）=="
+# 真机 2026-12-21：探针在容器里做过 `unshare -m` + `mount --bind / /`，挂载传播把 15 条 rootfs 自绑漏回宿主，
+# 壳的 10 个挂点各叠了 17 行。旧 rt_is_ro 取 tail -n1，把只读的生效层判成 rw；旧 rt_make_ro 还会先试两次
+# toybox 的超级块级 remount —— /data 上哪次成功，整台设备就只读了。
+T9=$(mktemp -d /tmp/dsh-ro.XXXXXX)
+sed -n '/^rt_is_ro()/,/^}/p;/^rt_make_ro()/,/^}/p' "$SVC" >"$T9/ro.sh"
+(
+    . "$T9/ro.sh"
+    mkdir -p "$T9/rw" "$T9/ro" "$T9/ro2"
+    chmod 555 "$T9/ro" "$T9/ro2"
+    _root=$(id -u)
+
+    # (a) 判定 = 这个目录能不能写（只读挂载上 access(W_OK) 一律 EROFS；非 root 下 555 目录等价）
+    if [ "$_root" -ne 0 ]; then
+        if rt_is_ro "$T9/rw"; then _no "可写目录被判成只读" ""; else _ok "可写目录 → 不是只读"; fi
+        if rt_is_ro "$T9/ro"; then _ok "不可写目录 → 只读"; else _no "不可写目录没判成只读" ""; fi
+        # (b) 判定不看挂载表：假挂载表最后一行写着 rw 也不影响
+        MOUNTS_FILE="$T9/mounts"
+        printf 'src %s ext4 rw 0 0\n' "$T9/ro" >"$MOUNTS_FILE"
+        if rt_is_ro "$T9/ro"; then _ok "挂载表最后一行写着 rw 也不影响判定（只问内核）"; else _no "判定还在读挂载表的最后一行" ""; fi
+    else
+        _ok "（root 下模式位挡不住 root，(a)(b) 跳过；真机验证见 CHANGELOG）"
+    fi
+    if rt_is_ro "$T9/nope"; then _no "不存在的路径被判成只读" ""; else _ok "不存在的路径 → 不是只读（交给调用方按 bind 失败处理）"; fi
+
+    # (c) 只读重挂：只调 busybox 的按挂载 remount，调完再验；没有 busybox 就一次 mount 都不调
+    _calls="$T9/calls"; : >"$_calls"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$CALLS"\nchmod 555 "$4" 2>/dev/null || true\n' >"$T9/bb-ok"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"$CALLS"\nexit 1\n' >"$T9/bb-fail"
+    chmod 755 "$T9/bb-ok" "$T9/bb-fail"
+    CALLS="$_calls"; export CALLS
+    if [ "$_root" -ne 0 ]; then
+        rt_busybox() { printf '%s\n' "$T9/bb-ok"; }
+        if rt_make_ro "$T9/ro2"; then _ok "busybox 重挂成只读后，rt_make_ro 验过并返回成功"; else _no "busybox 重挂成功却返回失败" ""; fi
+        if [ "$(cat "$_calls")" = "mount -o remount,ro,bind $T9/ro2" ]; then _ok "只调了一次 busybox mount -o remount,ro,bind"; else _no "调用的不是 busybox 的按挂载 remount" "$(cat "$_calls")"; fi
+        chmod 755 "$T9/ro2"
+    fi
+    : >"$_calls"
+    rt_busybox() { printf '%s\n' "$T9/bb-fail"; }
+    if rt_make_ro "$T9/ro2"; then _no "busybox 失败却返回成功" ""; else _ok "busybox 重挂失败（目录仍可写）→ rt_make_ro 返回失败"; fi
+    if [ "$(cat "$_calls")" = "mount -o remount,ro,bind $T9/ro2" ]; then _ok "失败路径也只调了 busybox 那一次"; else _no "失败路径多调了别的" "$(cat "$_calls")"; fi
+    : >"$_calls"
+    rt_busybox() { return 1; }
+    if rt_make_ro "$T9/ro2"; then _no "没有 busybox 却返回成功" ""; else _ok "没有 busybox → 直接失败，不试别的"; fi
+    if [ ! -s "$_calls" ]; then _ok "没有 busybox 时一次 mount 都没调"; else _no "没有 busybox 时还调了 mount" "$(cat "$_calls")"; fi
+
+    # (d) 静态：函数体里不许有直接调 mount 的 remount；判定不许读挂载表
+    _body=$(sed -n '/^rt_make_ro()/,/^}/p' "$SVC")
+    if printf '%s\n' "$_body" | grep -v '^ *#' | grep -q '^ *mount '; then
+        _no "rt_make_ro 里还有直接调 mount 的超级块级 remount" "$(printf '%s\n' "$_body" | grep '^ *mount ')"
+    else
+        _ok "rt_make_ro 里没有直接调 mount（只经 busybox 的按挂载 remount）"
+    fi
+    if printf '%s\n' "$_body" | grep -q '"\$_bb" mount -o remount,ro,bind'; then _ok "rt_make_ro 走的是 busybox 的 remount,ro,bind"; else _no "rt_make_ro 没走 busybox 的 remount,ro,bind" ""; fi
+    _isro=$(sed -n '/^rt_is_ro()/,/^}/p' "$SVC")
+    if printf '%s\n' "$_isro" | grep -v '^ *#' | grep -q 'MOUNTS_FILE\|tail -n1'; then _no "rt_is_ro 还在按挂载表的行序判" ""; else _ok "rt_is_ro 不读挂载表（只问内核）"; fi
+) >"$T9/out" 2>&1
+while IFS= read -r _l; do
+    case $_l in
+        "  ok   "*) PASS=$((PASS + 1)) ;;
+        "  FAIL "*) FAIL=$((FAIL + 1)) ;;
+    esac
+    printf '%s\n' "$_l"
+done <"$T9/out"
+rm -rf "$T9" 2>/dev/null || true
+
+echo
 echo "== 12) 开机钩子不传 DSH_RUNTIME：必须走 real，不能悄悄退化成 fake =="
 # 按 customize.sh 的结果把壳落到 DSH_ROOT，再原样跑模块的开机钩子
 T2=$(mktemp -d /tmp/dsh-boot.XXXXXX)
