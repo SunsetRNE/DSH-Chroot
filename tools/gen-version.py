@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""从三个真源生成 module.prop / manifest.json / APK 版本字段。
+"""从三个真源生成 module.prop / manifest.json / APK 版本字段（每个变体一套，见 VARIANTS）。
 
 三个输入各管一件事（互不重复）:
     tools/version.env           模块身份 + version 前三段 + versionCode
     baseline/dsh.env            DSH 基线参数：DSH_FLOOR / DSH_RECOMMENDED / NODE_FLOOR
     baseline/bake-ledger.json   烘焙台账：seq <-> baked（第 4 位与 manifest.baked 的唯一来源）
+
+变体（2026-12-21）：approval 留在 build/ 根，fullaccess 写到 build/fullaccess/；
+两个更新渠道 update.json 与 update-fullaccess.json 都要与真源同步。
 
 用法:
     python3 tools/gen-version.py --draft       # 草稿模式：允许未填项（会大声列出），生成到 build/
@@ -32,6 +35,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
 import semver  # 同目录的权威比较实现，见 docs/versioning.md §9
+from variants import VARIANTS  # 变体表（approval / fullaccess），与 build-module.py 共用
 
 # 模块版本真源（tools/version.env）
 REQUIRED = (
@@ -41,6 +45,11 @@ REQUIRED = (
 
 # DSH 基线参数（baseline/dsh.env）—— baked 不在这里，它来自台账
 REQUIRED_DSH = ("DSH_FLOOR", "NODE_FLOOR")
+
+# 变体（2026-12-21 用户定）：同一个模块 id 的两个互斥产物，只差「默认审批方式」与更新渠道。
+# 表在 tools/variants.py（与 build-module.py 共用）：approval 留在 build/ 根、渠道 update.json；
+# fullaccess 写到 build/fullaccess/、渠道 update-fullaccess.json。后缀只进文件名与渠道地址，
+# 模块 id / name / version / versionCode 两个变体完全相同。
 
 # 这些字段已经迁走；留在 version.env 里会被静默忽略，所以直接拒绝
 DEPRECATED = {
@@ -201,19 +210,41 @@ def validate(env, dsh, baked, env_raw, dsh_raw, draft):
     return warnings
 
 
-def compose(env, seq, baked):
+def variant_update_url(base_url, suffix):
+    """第二个更新渠道的地址：在 update.json 前插入后缀（…/update.json -> …/update-fullaccess.json）。"""
+    stem, ext = os.path.splitext(base_url)
+    return stem + suffix + ext
+
+
+def variant_update_path(base_path, suffix):
+    """同上，作用在本地路径上（update.json -> update-fullaccess.json）。"""
+    stem, ext = os.path.splitext(base_path)
+    return stem + suffix + ext
+
+
+def variant_out_dir(out, variant):
+    """approval 的产物留在 build/ 根（历史路径不变），其余变体各占一个子目录。"""
+    return out if not variant["suffix"] else os.path.join(out, variant["key"])
+
+
+def compose(env, seq, baked, variant):
     version = ".".join((env["V_MAJOR"], env["V_FEATURE"], env["V_PATCH"], str(seq)))
+    update_json = env["UPDATE_JSON"] if not variant["suffix"] else variant_update_url(env["UPDATE_JSON"], variant["suffix"])
 
     prop_lines = [
         "# 由 tools/gen-version.py 从 version.env + dsh.env + bake-ledger.json 生成 —— 不要手改",
         "# version 第 4 位为 " + str(seq) + "（烘焙台账 seq " + str(seq) + " = DSH " + baked + "），只增不减",
+    ]
+    if variant["suffix"]:
+        prop_lines.append("# 变体 " + variant["key"] + "：默认不审批（DSH_PERMISSION_MODE=" + variant["permission_mode"] + "）")
+    prop_lines += [
         "id=" + env["MODULE_ID"],
         "name=" + env["MODULE_NAME"],
         "version=" + version,
         "versionCode=" + env["VERSION_CODE"],
         "author=" + env["AUTHOR"],
         "description=" + env["DESCRIPTION"],
-        "updateJson=" + env["UPDATE_JSON"],
+        "updateJson=" + update_json,
     ]
     if env.get("MANAGED_FEATURES"):
         prop_lines.append("managedFeatures=" + env["MANAGED_FEATURES"])
@@ -240,11 +271,15 @@ def strip_notes(obj):
     return obj
 
 
-def compose_manifest(env, dsh, version, seq, baked, template_path):
+def compose_manifest(env, dsh, version, seq, baked, template_path, variant):
     if not os.path.exists(template_path):
         die("找不到 manifest 模板: " + template_path)
     with open(template_path, encoding="utf-8") as fh:
         data = json.load(fh)
+
+    # 变体的唯一运行期差异：壳读 runtime.permission_mode 决定传不传 DSH_PERMISSION_MODE。
+    # 模板里写的是 approval 的值（--check-examples 会核对），这里按变体覆盖。
+    data.setdefault("runtime", {})["permission_mode"] = variant["permission_mode"]
 
     module = data.setdefault("module", {})
     module["id"] = env["MODULE_ID"]
@@ -266,10 +301,11 @@ def compose_manifest(env, dsh, version, seq, baked, template_path):
     return json.dumps(strip_notes(data), ensure_ascii=False, indent=2) + "\n"
 
 
-def check_update_json(path, version, version_code, draft):
-    """update.json 是给 Root 管理器检查更新的文件，必须与版本身份同步（否则更新按钮指向错的包）。"""
+def check_update_json(path, version, version_code, draft, suffix=""):
+    """update.json（以及变体的 update-<后缀>.json）是给 Root 管理器检查更新的文件，
+    必须与版本身份同步（否则更新按钮指向错的包）。"""
     if not os.path.exists(path):
-        msg = "缺少 update.json：模块的检查更新会 404"
+        msg = "缺少 " + os.path.basename(path) + "：模块的检查更新会 404"
         if not draft:
             die(msg + "（发布前必须补上；临时预览可加 --draft）")
         return [msg]
@@ -293,8 +329,11 @@ def check_update_json(path, version, version_code, draft):
     warnings = []
     zip_url = str(data["zipUrl"])
     if ("/download/v" + version + "/") not in zip_url:
-        warnings.append("update.json 的 zipUrl 里没有 /download/v" + version
+        warnings.append(os.path.basename(path) + " 的 zipUrl 里没有 /download/v" + version
                         + "/ 这一段：按约定 tag 是 v<version>，请核对")
+    if not zip_url.endswith("-" + version + suffix + ".zip"):
+        die(os.path.basename(path) + " 的 zipUrl 文件名（" + zip_url.rsplit("/", 1)[-1]
+            + "）应以 -" + version + suffix + ".zip 结尾：渠道与变体后缀必须对得上")
     return warnings
 
 
@@ -343,6 +382,8 @@ def check_examples(env, dsh, version, seq, baked, template_path, prop_path, modu
         ("baked_seq", tpl.get("baked_seq"), seq),
         ("floor", tpl.get("floor"), dsh["DSH_FLOOR"]),
         ("node_floor", tpl.get("node_floor"), dsh["NODE_FLOOR"]),
+        # 模板里写的是 approval 变体的值；生成时按变体覆盖（compose_manifest）
+        ("runtime.permission_mode", tpl.get("runtime", {}).get("permission_mode"), VARIANTS[0]["permission_mode"]),
     ]
     for name, got, exp in want:
         if got != exp:
@@ -368,8 +409,7 @@ def main():
     seq, baked, warnings = validate_ledger(bakes)
     warnings += validate(env, dsh, baked, env_raw, dsh_raw, opts["draft"])
 
-    version, module_prop, apk = compose(env, seq, baked)
-    manifest = compose_manifest(env, dsh, version, seq, baked, opts["template"])
+    version, module_prop, apk = compose(env, seq, baked, VARIANTS[0])
 
     if opts["check-examples"]:
         problems = check_examples(env, dsh, version, seq, baked, opts["template"],
@@ -381,12 +421,19 @@ def main():
         print("一致: baseline/ 下的样例与真源同步 (version=" + version + ", bake seq=" + str(seq) + ")")
         return 0
 
-    targets = (
-        (os.path.join(opts["out"], "module.prop"), module_prop),
-        (os.path.join(opts["out"], "manifest.json"), manifest),
-        (os.path.join(opts["out"], "apk-version.properties"), apk),
-    )
-    warnings += check_update_json(opts["update-json"], version, env["VERSION_CODE"], opts["draft"])
+    # 每个变体一套生成物 + 一个更新渠道（update.json / update-fullaccess.json）
+    targets = []
+    for variant in VARIANTS:
+        v_version, v_prop, v_apk = compose(env, seq, baked, variant)
+        v_manifest = compose_manifest(env, dsh, v_version, seq, baked, opts["template"], variant)
+        v_out = variant_out_dir(opts["out"], variant)
+        targets += [
+            (os.path.join(v_out, "module.prop"), v_prop),
+            (os.path.join(v_out, "manifest.json"), v_manifest),
+            (os.path.join(v_out, "apk-version.properties"), v_apk),
+        ]
+        warnings += check_update_json(variant_update_path(opts["update-json"], variant["suffix"]),
+                                      v_version, env["VERSION_CODE"], opts["draft"], variant["suffix"])
     warnings += scan_outputs(targets, opts["draft"])
 
     if opts["check"]:
@@ -406,8 +453,8 @@ def main():
             print("注意: " + w, file=sys.stderr)
         return 0
 
-    os.makedirs(opts["out"], exist_ok=True)
     for path, text in targets:
+        os.makedirs(os.path.dirname(path), exist_ok=True)   # 变体各占一个子目录
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
         print("写入 " + os.path.relpath(path, ROOT))

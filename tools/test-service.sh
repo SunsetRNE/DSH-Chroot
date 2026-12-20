@@ -990,6 +990,47 @@ _rt_expect "不合法的值退回默认（不猜、不执行）" "dsh web 0" '{"
 _rt_expect "manifest 没有 runtime 段 -> 默认" "dsh web 0" '{"baked":"0.2.0-rc.2"}'
 
 echo
+echo "== 11a2) manifest 的 runtime.permission_mode：两个变体各传各的，坏值不传（2026-12-21）=="
+# 变体：approval 包写 workspace-write（DSH 的出厂默认），fullaccess 包写 danger-full-access（默认不审批）；
+# 壳把它作为 DSH_PERMISSION_MODE 传给容器里的 dsh —— DSH 用这一个变量同时决定沙箱模式与审批策略。
+# 空串会被 DSH 当成模式名用（`process.env.X ?? 'workspace-write'` 只挡 undefined），所以不合法就干脆不传。
+sed -n '/^json_field()/,/^}/p;/^json_num()/,/^}/p;/^rt_runtime_opts()/,/^}/p;/^rt_perm_env()/,/^}/p' "$SVC" >"$T/perm.sh"
+_pm() { # $1=manifest 内容 -> rt_perm_env 的输出（不传就是空）
+    printf '%s\n' "$1" >"$T/pm.json"
+    ( log() { :; }; . "$T/perm.sh"; MANIFEST_FILE="$T/pm.json"; rt_runtime_opts; rt_perm_env )
+}
+_pm_expect() { # $1=描述 $2=期望 $3=manifest
+    _got=$(_pm "$3")
+    if [ "$_got" = "$2" ]; then _ok "$1"; else _no "$1" "期望 '$2' 实得 '$_got'"; fi
+}
+_pm_expect "approval：workspace-write 原样传给 dsh" "DSH_PERMISSION_MODE=workspace-write" '{"runtime":{"permission_mode":"workspace-write"}}'
+_pm_expect "fullaccess：danger-full-access 原样传给 dsh" "DSH_PERMISSION_MODE=danger-full-access" '{"runtime":{"permission_mode":"danger-full-access"}}'
+_pm_expect "read-only 也认" "DSH_PERMISSION_MODE=read-only" '{"runtime":{"permission_mode":"read-only"}}'
+_pm_expect "生成器产出的多行 manifest 同样读得到" "DSH_PERMISSION_MODE=danger-full-access" '{
+  "runtime": {
+    "dsh_cmd": "dsh",
+    "permission_mode": "danger-full-access"
+  }
+}'
+_pm_expect "不认识的模式：不传（退回 DSH 自己的默认）" "" '{"runtime":{"permission_mode":"full-access"}}'
+_pm_expect "带分号 / 空格的值：不传" "" '{"runtime":{"permission_mode":"danger-full-access; rm -rf /"}}'
+_pm_expect "数字：不传" "" '{"runtime":{"permission_mode":42}}'
+_pm_expect "没有这个字段（老 manifest）：不传" "" '{"runtime":{"port":0}}'
+_got=$( log() { :; }; . "$T/perm.sh"; MANIFEST_FILE=; rt_runtime_opts; rt_perm_env )
+if [ -z "$_got" ]; then _ok "没有 manifest：不传"; else _no "没有 manifest：不传" "实得 '$_got'"; fi
+# 接线：正式启动那一处 env -i 带 $(rt_perm_env)；版本校验那一处（只跑 dsh --version）不带
+_blocks=$(sed -n '/chroot "[$]_r" \/usr\/bin\/env -i/,/[^\\]$/p' "$SVC")
+_ver_blk=$(printf '%s\n' "$_blocks" | awk '/--version/{print; exit} {print}')
+_launch_blk=$(printf '%s\n' "$_blocks" | awk 'f{print} /--version/{f=1}')
+if printf '%s\n' "$_launch_blk" | grep -q 'RT_CMD' \
+   && printf '%s\n' "$_launch_blk" | grep -q '\$(rt_perm_env)' \
+   && ! printf '%s\n' "$_ver_blk" | grep -q 'rt_perm_env'; then
+    _ok "正式启动的 env -i 带 \$(rt_perm_env)（在 /bin/sh -c 之前），版本校验那处不带"
+else
+    _no "DSH_PERMISSION_MODE 没接到正式启动上" "launch=[$(printf '%s' "$_launch_blk" | tr '\n' ' ')]"
+fi
+
+echo
 echo "== 11b) 启动管道的后台 reader：失败路径不许泄漏进程（审计 #14） =="
 # rt_real_start 要 root + 真容器，这里把两个函数的原文抽出来单跑（与 service.sh 里是同一段文本）。
 sed -n '/^rt_reader()/,/^}/p;/^rt_reader_stop()/,/^}/p' "$SVC" >"$T/reader.sh"

@@ -144,6 +144,8 @@ semver 的序是**稠密**的 —— 任意两个版本之间都能再插进一�
 | `build/manifest.json` | 生成物（从 [baseline/manifest.example.json](../baseline/manifest.example.json) 模板合并） |
 | `build/apk-version.properties` | 生成物（给 APK 构建读 `VERSION_CODE` / `VERSION_NAME`） |
 | [update.json](../update.json) | **手写但与真源强校验**（提交在仓库根：Root 管理器从这里检查更新；`version` / `versionCode` 必须与生成结果一致） |
+| [update-fullaccess.json](../update-fullaccess.json) | 同上，**默认不审批**变体的更新渠道（§13） |
+| [tools/variants.py](../tools/variants.py) | 变体表（两个变体的后缀与 `permission_mode`），生成器与打包器共用 |
 
 ```bash
 python3 tools/gen-version.py            # 发布模式：生成到 build/；任何占位都报错退出
@@ -366,3 +368,31 @@ python3 tools/gen-version.py            # version 第 4 位自动变成 4（当�
 - `version`（四位）只给人看、给 `--check` 做**相等**比对；任何"谁更大"的判断都不许落在它上面。
 - 原因很具体：`1.0.0.10` 在字典序上**小于** `1.0.0.9` —— 第 10 次发版就会翻车。
 - DSH 版本之间的"谁更新"只走 §9 的 semver 闸门（三份实现 + 98 条向量）。
+
+---
+
+## 13. 两个变体（默认审批 / 默认不审批，2026-12-21）
+
+同一个模块 id 出**两个互斥的产物**，只差「默认审批方式」与更新渠道：
+
+| | approval（默认审批） | fullaccess（默认不审批） |
+|---|---|---|
+| 包名 | `DSH-Chroot-<version>.zip` | `DSH-Chroot-<version>-fullaccess.zip` |
+| 更新渠道 | `update.json` | `update-fullaccess.json` |
+| `module.prop` 的 `updateJson` | `…/main/update.json` | `…/main/update-fullaccess.json` |
+| `manifest.json` 的 `runtime.permission_mode` | `workspace-write` | `danger-full-access` |
+| 容器里 dsh 收到的 `DSH_PERMISSION_MODE` | `workspace-write` | `danger-full-access` |
+| DSH 的实际行为 | 沙箱 workspace-write + 审批 ask（出厂默认） | 全权限 + 不审批 |
+
+- **变体表只有一个真源**：[tools/variants.py](../tools/variants.py)，`gen-version.py` 与 `build-module.py` 共用。
+- 模块 `id` / `name` / `version` / `versionCode` 两个变体**完全相同**；后缀只进包名与渠道地址。
+- 壳按 manifest 传环境变量（`service.sh` 的 `rt_runtime_opts` / `rt_perm_env`）。DSH 用 `DSH_PERMISSION_MODE`
+  这一个变量同时决定沙箱模式与审批策略（`dsh-base/cordis.patch.yml`）；值不合法就不传 ——
+  空串会被 DSH 当成模式名用（`process.env.X ?? 'workspace-write'` 只挡 undefined）。
+- **两个渠道都要与真源强校验**：`update-fullaccess.json` 的 `version` / `versionCode` 必须等于生成结果，
+  `zipUrl` 的文件名必须以 `-<version>-fullaccess.zip` 结尾（§5 第 7 条对两个文件都成立）。
+- **互斥与换版**：两个包共用模块 id，不能并存。`customize.sh` 在「拒绝降级」之外检查已装模块的 `updateJson`，
+  与本包不同就拒绝（同 `versionCode` 不算降级，但会悄悄换掉默认审批方式）。换版先在管理器里卸载再装；
+  模块域 `/data/local/dsh` 的数据保留（ADR-017）。已装模块没有 `updateJson`（很旧的版本）时无从判断，放行。
+- 设备上为什么没有「限定工作区 + 不审批」这一档：DSH 的沙箱后端（bwrap / Landlock）在这台内核上都不存在
+  （见 CHANGELOG v1.5.0.4），所以「不审批」只能是全权限。

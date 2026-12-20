@@ -9,6 +9,7 @@
 #
 # 职责：
 #   1) 拒绝降级（ADR-018：versionCode 严格小于已装版本 → 拒绝）
+#   1b) 拒绝换版（2026-12-21：两个变体共用模块 id，靠 updateJson 这个更新渠道区分；渠道不同就拒绝）
 #   2) 把壳（service.sh / dsh-ctl / lib）与 manifest 落到 DSH_ROOT
 #   3) 只建空目录，绝不碰已有数据（ADR-017 决定 C 的红线）
 #
@@ -40,6 +41,15 @@ if [ -f "$_old_prop" ]; then
     case $_new in ''|*[!0-9]*) _new= ;; esac
     if [ -n "$_old" ] && [ -n "$_new" ] && [ "$_new" -lt "$_old" ]; then
         _fail "拒绝降级：已装 versionCode=$_old，本包 versionCode=$_new（ADR-018：降级只能卸载后重装）"
+    fi
+    # 变体互斥（2026-12-21）：approval 与 fullaccess 两个包同 id、同版本号，只差更新渠道
+    # （update.json / update-fullaccess.json）与默认审批方式。versionCode 相同不算降级，
+    # 但装上去会悄悄换掉默认审批方式 —— 所以渠道不同就拒绝，换版请先卸载再装（数据留在 $DSH_ROOT）。
+    # 已装模块没有 updateJson（很旧的版本）时无从判断，放行。
+    _old_ch=$(sed -n 's/^updateJson=//p' "$_old_prop" | head -n1)
+    _new_ch=$(sed -n 's/^updateJson=//p' "$MODPATH/module.prop" | head -n1)
+    if [ -n "$_old_ch" ] && [ -n "$_new_ch" ] && [ "$_old_ch" != "$_new_ch" ]; then
+        _fail "拒绝换版：已装模块的更新渠道是 $_old_ch（versionCode=$_old），本包是 $_new_ch。两个包互斥：换版请先在管理器里卸载本模块再装（数据保留在 $DSH_ROOT）"
     fi
 fi
 

@@ -28,6 +28,10 @@
 **为什么壳放在 `bin/` 而不是包根**：模块根目录会被管理器整体替换（更新），而 `/data/local/dsh/`
 是跨版本的运行域（state 在里面）。包根只留"安装期/开机期"的钩子，运行期文件由 `install.sh` 落盘。
 
+**两个变体**（2026-12-21）：同一份布局打两个互斥的包 —— `DSH-Chroot-<version>.zip`（默认审批）与
+`DSH-Chroot-<version>-fullaccess.zip`（默认不审批，全权限）。包内只有 `module.prop`（`updateJson`）
+与 `manifest.json`（`runtime.permission_mode`）两份不同；模块 id 相同，不能并存。见 [versioning §13](./versioning.md)。
+
 ## 2. 安装流程（管理器）
 
 KernelSU / Magisk 的安装器实际做的事：
@@ -43,6 +47,7 @@ KernelSU / Magisk 的安装器实际做的事：
 customize.sh（被安装器 source）
    ├─ 补可执行位：模块根 service.sh / uninstall.sh（安装器解包后统一设 0644）
    ├─ 拒绝降级（ADR-018：versionCode 严格小于已装 → abort）
+   ├─ 拒绝换版（已装模块的 updateJson 与本包不同 → abort；两个变体共用模块 id）
    ├─ 复制 bin/service.sh · bin/dsh-ctl · bin/chroot-distro · lib/{semver-gate,errors}.sh · manifest.json → DSH_ROOT
    ├─ 复制 licenses/chroot-distro/{LICENSE,SOURCE.json} → DSH_ROOT/licenses/
    ├─ chmod 0755 / 0644
@@ -82,18 +87,20 @@ init → KernelSU/Magisk → /data/adb/modules/<id>/service.sh（钩子）
 ## 5. 构建
 
 ```bash
-python3 tools/gen-version.py              # 先出 build/module.prop + build/manifest.json（发布模式）
-python3 tools/build-module.py             # -> build/DSH-Chroot-<version>.zip
+python3 tools/gen-version.py              # 先出两套生成物：build/{module.prop,manifest.json} 与 build/fullaccess/*（发布模式）
+python3 tools/build-module.py             # -> build/DSH-Chroot-<version>.zip 与 build/DSH-Chroot-<version>-fullaccess.zip
+python3 tools/build-module.py --variant fullaccess   # 只打一个变体
 python3 tools/build-module.py --check     # 字节级漂移检查（CI 用）
-python3 tools/build-module.py --selftest  # 23 条断言
+python3 tools/build-module.py --selftest  # 69 条断言
 ```
 
 **确定性**：条目按名字排序 · 固定 `mtime`（1980-01-01）· 固定权限 · 不写目录条目 · 不写平台元数据
-→ 同样输入永远同一个 sha256。资产名不另立真源，从 `update.json` 的 `zipUrl` 反推。
+→ 同样输入永远同一个 sha256。资产名不另立真源，从各自渠道（`update.json` / `update-fullaccess.json`）的 `zipUrl` 反推。
 
-`--selftest` 覆盖：体积上限 · 文件名 · 必需条目 · 可执行位 · 无 `@@{...}` 残留 · 解包后权限 ·
-**安装模拟**（`customize.sh` → `DSH_ROOT`）· 安装后 `status` 能跑 · 闸门识别空层 ·
-`help` 不依赖测试缝 · **拒绝降级** · **两次构建字节相同**。
+`--selftest` 覆盖（每个变体一遍，再加变体之间）：体积上限 · 文件名与渠道 · 必需条目 · 可执行位 ·
+无 `@@{...}` 残留 · 解包后权限 · **安装模拟**（`customize.sh` → `DSH_ROOT`）· 安装后 `status` 能跑 ·
+闸门识别空层 · `help` 不依赖测试缝 · **拒绝降级** · **拒绝换版**（两个方向，被拒后 `DSH_ROOT` 不动）·
+**两次构建字节相同**。
 
 ## 6. 包里没有什么（故意的）
 

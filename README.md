@@ -61,7 +61,7 @@ ssh 是**可选的第三层** payload（dropbear）：root + 仅密钥，只听 
 
 还没有 Release，所以是**四步**（第 3 步不做，前两步等于白装）：
 
-1. 拿到模块包 `DSH-Chroot-<version>.zip` —— 自己打：`python3 tools/build-module.py`
+1. 拿到模块包（两个变体任选其一，见[模块身份](#模块身份)）—— 自己打：`python3 tools/build-module.py`
 2. 在 Root 管理器里刷入 → 重启
 3. **投递 payload**：把 `node-26.15.0.tar.gz`、`node.json`、`dsh-0.3.0-rc.4.tar.gz`、`dsh.json`
    这四个文件放进 `/data/local/dsh/inbox/`，然后跑 `dsh-ctl bootstrap --offline`（基线已抬，这四个文件要按新基线重烘）
@@ -87,7 +87,8 @@ dsh-ctl diag        # 0=没发现已知问题 / 1=命中（给错误码 + 自证
 |---|---|
 | `id` | `Zodiac-Quill-Saga` |
 | `name` | `DSH Chroot` |
-| `version` | `1.4.2.4`（第 4 位 = 烘焙台账序号，`4` = 第 4 次烘焙 = DSH `0.3.0-rc.4`；见 [versioning §2](docs/versioning.md)） |
+| `version` | `1.5.0.4`（第 4 位 = 烘焙台账序号，`4` = 第 4 次烘焙 = DSH `0.3.0-rc.4`；见 [versioning §2](docs/versioning.md)） |
+| 变体 | 两个互斥的包：`DSH-Chroot-<version>.zip`（默认审批）与 `DSH-Chroot-<version>-fullaccess.zip`（默认不审批，全权限）；模块 id 相同、不能并存，见 [versioning §13](docs/versioning.md) |
 
 为什么 id 与仓库名不一样 → [docs/versioning.md §8](docs/versioning.md)（"越少人看见的字段，越可以讲风格"）。
 

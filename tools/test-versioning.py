@@ -71,11 +71,13 @@ class Case:
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
 
-    def run(self, check_mode=False):
-        cmd = [sys.executable, GEN, "--draft",
-               "--env", self.env, "--dsh-env", self.dsh, "--ledger", self.led,
-               "--template", TEMPLATE, "--out", self.out,
-               "--update-json", os.path.join(self.dir, "no-update.json")]
+    def run(self, check_mode=False, draft=True, update_json="no-update.json"):
+        cmd = [sys.executable, GEN]
+        if draft:
+            cmd.append("--draft")
+        cmd += ["--env", self.env, "--dsh-env", self.dsh, "--ledger", self.led,
+                "--template", TEMPLATE, "--out", self.out,
+                "--update-json", os.path.join(self.dir, update_json)]
         if check_mode:
             cmd.append("--check")
         p = subprocess.run(cmd, capture_output=True, text=True)
@@ -237,6 +239,60 @@ def main():
     rc, out, err = examples(lambda t, p: p.replace("version=1.2.3.1", "version=1.2.3.0"))
     check("--check-examples：module.prop.example 漂了 -> 1", rc == 1 and "module.prop.example" in err,
           "rc=%d err=%s" % (rc, err.strip()[:160]))
+    c.cleanup()
+
+    # 15) 变体：两套生成物（approval 在 build/ 根，fullaccess 在 build/fullaccess/）
+    c = Case()
+    rc, out, err = c.run()
+    check("变体：基线 exit 0", rc == 0, "rc=%d err=%s" % (rc, err.strip()[:160]))
+    if rc == 0:
+        prop = c.read("module.prop")
+        fprop = c.read("fullaccess/module.prop")
+        man = c.read("manifest.json")
+        fman = c.read("fullaccess/manifest.json")
+        check("变体：fullaccess 的 id / version / versionCode 与 approval 相同",
+              "id=Test-Mod" in fprop and "version=1.2.3.1" in fprop and "versionCode=9" in fprop, fprop)
+        check("变体：updateJson 各指各的渠道",
+              "updateJson=https://example.invalid/update.json\n" in prop
+              and "updateJson=https://example.invalid/update-fullaccess.json\n" in fprop, fprop)
+        check("变体：manifest 的 permission_mode 按变体",
+              '"permission_mode": "workspace-write"' in man
+              and '"permission_mode": "danger-full-access"' in fman, fman[:400])
+        check("变体：两个 manifest 只差 permission_mode",
+              man.replace('"workspace-write"', '"X"') == fman.replace('"danger-full-access"', '"X"'))
+    c.cleanup()
+
+    # 16) 两个更新渠道：缺一个 / 后缀没带 / 版本不同步，发布模式都要拒绝
+    def upd(version="1.2.3.1", code=9, suffix=""):
+        return json.dumps({"version": version, "versionCode": code,
+                           "zipUrl": "https://example.invalid/dl/v%s/DSH-Chroot-%s%s.zip" % (version, version, suffix),
+                           "changelog": "https://example.invalid/CHANGELOG.md"}, ensure_ascii=False)
+
+    c = Case()
+    c._write(os.path.join(c.dir, "update.json"), upd())
+    rc, out, err = c.run(draft=False, update_json="update.json")
+    check("渠道：只有 update.json、缺 update-fullaccess.json -> 2",
+          rc == 2 and "update-fullaccess.json" in err, "rc=%d err=%s" % (rc, err.strip()[:160]))
+    c._write(os.path.join(c.dir, "update-fullaccess.json"), upd(suffix="-fullaccess"))
+    rc, out, err = c.run(draft=False, update_json="update.json")
+    check("渠道：两个渠道都齐 -> 0", rc == 0, "rc=%d err=%s" % (rc, err.strip()[:160]))
+    c._write(os.path.join(c.dir, "update-fullaccess.json"), upd())
+    rc, out, err = c.run(draft=False, update_json="update.json")
+    check("渠道：fullaccess 的 zipUrl 没带后缀 -> 2",
+          rc == 2 and "-1.2.3.1-fullaccess.zip" in err, "rc=%d err=%s" % (rc, err.strip()[:160]))
+    c._write(os.path.join(c.dir, "update-fullaccess.json"), upd(code=10, suffix="-fullaccess"))
+    rc, out, err = c.run(draft=False, update_json="update.json")
+    check("渠道：fullaccess 的 versionCode 与真源不一致 -> 2",
+          rc == 2 and "versionCode" in err, "rc=%d err=%s" % (rc, err.strip()[:160]))
+    c.cleanup()
+
+    # 17) --check：动 fullaccess 的生成物同样报漂移
+    c = Case()
+    c.run()
+    with open(os.path.join(c.out, "fullaccess", "manifest.json"), "a", encoding="utf-8") as fh:
+        fh.write(" ")
+    rc, out, err = c.run(check_mode=True)
+    check("--check：fullaccess 生成物漂移返回 1", rc == 1 and "fullaccess" in err, "rc=%d err=%s" % (rc, err.strip()[:160]))
     c.cleanup()
 
     print()

@@ -451,6 +451,8 @@ RT_SSH=$RT_ROOT/ssh
 RT_SSH_STATE_IN=/root/.ssh
 RT_SFTP_LINK=/usr/lib/sftp-server
 RT_SSH_PORT=22
+# DSH 的权限模式（变体）：rt_runtime_opts 从 manifest 的 runtime.permission_mode 读进来；空 = 不传。
+RT_PERM_MODE=
 # bridge（ADR-034）：层挂到 /opt/dsh/bridge（ro）；`ssh root@127.0.0.1 dsh-bridge` 要在 PATH 里找得到 →
 # 壳建符号链接 /usr/local/bin/dsh-bridge。桥接不是常驻进程：它读容器里的 /run/dsh-chroot/dsh.json
 # （0600，壳在 DSH 就绪后写：port + token）去连本机的 DSH web。
@@ -685,12 +687,12 @@ rt_fail() { # $1=原因
     return 1
 }
 
-# manifest 的 runtime.*：三个标量真读（审计 #17：原来整个 runtime 段是死配置）。
+# manifest 的 runtime.*：四个标量 + permission_mode 真读（审计 #17：原来整个 runtime 段是死配置）。
 # 值不合法就用默认值 —— 不猜、不让一个坏字段把启动搞崩。
 # 不读的有：extra_args / trusted_hosts（JSON 数组，mksh 里没法稳妥解析）、host（本版固定 127.0.0.1，
 # 局域网访问要另开决定，见 E-L4U-HOST-001 / ADR-006）。模板的 _unwired 里都列着。
-rt_runtime_opts() { # 设置 RT_CMD / RT_PROFILE / RT_PORT / RT_SSH_PORT
-    RT_CMD=dsh; RT_PROFILE=web; RT_PORT=0; RT_SSH_PORT=22
+rt_runtime_opts() { # 设置 RT_CMD / RT_PROFILE / RT_PORT / RT_SSH_PORT / RT_PERM_MODE
+    RT_CMD=dsh; RT_PROFILE=web; RT_PORT=0; RT_SSH_PORT=22; RT_PERM_MODE=
     [ -n "$MANIFEST_FILE" ] || return 0
     _ro=$(json_field "$MANIFEST_FILE" dsh_cmd)
     case $_ro in ''|*[!A-Za-z0-9._-]*) ;; *) RT_CMD=$_ro ;; esac
@@ -706,6 +708,16 @@ rt_runtime_opts() { # 设置 RT_CMD / RT_PROFILE / RT_PORT / RT_SSH_PORT
     case $_ro in
         ''|*[!0-9]*|[0-9][0-9][0-9][0-9][0-9][0-9]*) ;;
         *) if [ "$_ro" -ge 1 ] && [ "$_ro" -le 65535 ]; then RT_SSH_PORT=$_ro; fi ;;
+    esac
+    # DSH 的权限模式（变体，2026-12-21）：approval 包写 workspace-write（DSH 的出厂默认），
+    # fullaccess 包写 danger-full-access（默认不审批）。DSH 用这一个变量同时决定沙箱模式与审批策略
+    # （dsh-base/cordis.patch.yml：mode 与 approval 都读它）。只放行 DSH 认得的三个值；别的值不传 ——
+    # 空串会被 DSH 当成模式名用（`process.env.X ?? 'workspace-write'` 只挡 undefined），宁可退回它的默认值。
+    _ro=$(json_field "$MANIFEST_FILE" permission_mode)
+    case $_ro in
+        read-only|workspace-write|danger-full-access) RT_PERM_MODE=$_ro ;;
+        '') ;;
+        *) log "runtime: manifest 的 permission_mode=\"$_ro\" 不是 DSH 认得的模式，不传 DSH_PERMISSION_MODE" ;;
     esac
     return 0
 }
@@ -829,6 +841,13 @@ rt_patch_args() {
     printf '%s' "--patch $RT_WS_PATCH"
     if [ -f "$(rt_container_rootfs)$RT_SL_PATCH" ]; then printf ' %s' "--patch $RT_SL_PATCH"; fi
     return 0
+}
+
+# 给容器里 dsh 的 DSH_PERMISSION_MODE（变体：默认审批 / 默认不审批）。manifest 没给合法值就不输出 ——
+# 调用处是未加引号的 $(rt_perm_env)，空输出展开成零个词，env -i 后面不会多出一个空参数。
+rt_perm_env() {
+    [ -n "$RT_PERM_MODE" ] || return 0
+    printf '%s\n' "DSH_PERMISSION_MODE=$RT_PERM_MODE"
 }
 
 # 撤桥接在容器里留下的两样（ADR-034）：壳建的 dsh-bridge 符号链接（只删自己建的那个）与连接信息。
@@ -1032,6 +1051,7 @@ rt_real_start() {
         PATH="$RT_NODE/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
         LD_LIBRARY_PATH="$RT_NODE/lib" \
         HOME=/root DSH_HOME="$RT_HOME_IN" TMPDIR=/tmp SHELL=/bin/bash LANG=C.UTF-8 TERM=xterm-256color \
+        $(rt_perm_env) \
         /bin/sh -c 'umask 022; cd "$1" || { echo "runtime: 进不了工作区 $1" >&2; exit 1; }; shift; exec "$@"' sh "$RT_WS_IN" \
         "$RT_DSH/bin/$RT_CMD" "$RT_PROFILE" $(rt_patch_args) --port "$RT_PORT" --no-open --host 127.0.0.1 \
         </dev/null >"$RUN_DIR/.boot.fifo" 2>>"$_dshlog" &
