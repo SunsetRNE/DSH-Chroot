@@ -44,7 +44,7 @@
 | **我们自己（手滑）** | root、MT 管理器的批量替换 | 误删 / 误改 |
 
 > **核心洞察**：**AI 不是对手，是"对手的手"。** 所以本模型真正的议题不是"怎么拦住 AI"，而是"**AI 被注入时，爆炸半径有多大**"。
-> 而当前给它的是**最大权限**：`danger-full-access` + root + `/sdcard` rw。
+> 而当前给它的是：容器里的 **root** + DSH 出厂默认的 `workspace-write` + 审批 `ask`（模块 ≤ 1.4.2.4 不传 `DSH_PERMISSION_MODE`；1.5.0.4 起按变体传 `workspace-write` 或 `danger-full-access`）。`/sdcard` **不在**容器的挂载集里（ADR-029 最小挂载集）。
 
 ---
 
@@ -138,15 +138,17 @@
 
 ### 6.4 ⚠️ 沙箱层在本机失效（已认领，但要知道后果）
 
-| 检查 | 结果 |
+| 检查 | 结果（2026-12-21 在真 chroot 里复测） |
 |---|---|
-| `DSH_PERMISSION_MODE` | `danger-full-access`（`dsh-base/cordis.patch.yml:232,248` 用同一个变量同时决定沙箱 mode 与 approval） |
+| `DSH_PERMISSION_MODE` | 模块 ≤ 1.4.2.4 **不传** → DSH 出厂默认 `workspace-write` + 审批 `ask`；1.5.0.4 起按变体传 `workspace-write` 或 `danger-full-access`（`dsh-base/cordis.patch.yml:265,281` 用同一个变量同时决定沙箱 mode 与 approval） |
 | `landlock-run --probe` | **rc=125**（内核未启用 Landlock ABI） |
-| `bwrap` | **未安装** |
-| `unshare -Urm` | ✅ 可用（缺的是 bwrap 这个使用者） |
+| `bwrap` | **未安装**；放一份进容器也起不来：`bwrap --ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent -- true` → `Creating new namespace failed: Invalid argument`（内核没开 PID 命名空间） |
+| `unshare -Urm` | ❌ **Invalid argument**（内核没开 user 命名空间；`unshare -m` 单独可用，`-p` / `-i` / `-U` 都是 EINVAL） |
 
-→ **本机没有中间档**：要么 `danger-full-access`（DSH 层零边界），要么受限模式（**bash 完全跑不了**）。
+→ **本机没有能用的沙箱档**：`workspace-write` 下 bash 一调沙箱就 fail-closed（`SANDBOX_UNAVAILABLE`），`danger-full-access` 则是 DSH 层零边界。
 → 并且：**三个 mode 都不管网络与进程可见性，读取路径完全不受其文件边界保护。**
+
+> **更正（2026-12-21）**：本节原先记的是 2026-10-16 在 **DSHA 的 proot 环境**里测的（DSHA 用 `libproot.so` 起 DSH，见 §6.2 的注），写的是 `danger-full-access`、`unshare -Urm` ✅ 可用。proot 是 ptrace 模拟、不是真容器；这两条在真 chroot 里复测都不成立（`danger-full-access` 是 DSHA 自己的启动参数，模块从没传过）。
 
 ### 6.5 ⚠️ 审计面缺口：容器内看不到监听/连接
 

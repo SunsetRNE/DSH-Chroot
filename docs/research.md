@@ -364,7 +364,7 @@ DSHA 的价值不只是 Linux 环境，还有 Android 侧能力（读屏 / 点�
 | 6 | OTA 覆盖 boot → 退回 LKM | 【推断】 | 自定义内核失效 | 阶段一不依赖内核，天然免疫 |
 | 7 | DSH 0.2.x API/插件格式漂移 | 【已验证的事实：0.2.x 早期】 | 升级可能踩坑 | floor 闸门 + 基线可回滚 + 版本层隔离 |
 | 8 | ~~9 个已装模块与新方案冲突~~ → **清单已列**（2026-10-16），元模块确认为 `magic_mount_rs` | **已消解（信息层面）** | 挂载方式是否互相干扰，仍需真 chroot 试跑时观察 | 清单见 §2 表格 |
-| 9 | **DSH 沙箱在本机不可用**：`landlock-run --probe` rc=125（内核未启用 Landlock ABI）、`bwrap` 未安装 | **已确认（2026-10-16 实测）** | Linux 沙箱链两档全废 → **受限模式 fail-closed**，开了反而让 bash 完全跑不了；而本机当前是 `danger-full-access`（沙箱短路 + approval=`never`） | 要真沙箱：容器里自带 `bwrap`，或用带 Landlock 的内核；注意 DSH 三个 mode 都不管网络/进程可见性，读取也不受其文件边界保护 |
+| 9 | **DSH 沙箱在本机不可用**：`landlock-run --probe` rc=125（内核未启用 Landlock ABI）、`bwrap` 未安装 | **已确认（2026-10-16 实测；2026-12-21 在真 chroot 里复测）** | Linux 沙箱链两档全废 → **受限模式 fail-closed**，开了反而让 bash 完全跑不了。2026-12-21 复测：`bwrap` 0.9.0 放进容器也起不来（`Creating new namespace failed: Invalid argument`，内核没开 PID 命名空间）、`unshare -Urm` 是 EINVAL（user 命名空间缺失）；模块 ≤ 1.4.2.4 不传 `DSH_PERMISSION_MODE`，本机是 DSH 出厂默认 `workspace-write` + 审批 `ask`，**不是** `danger-full-access`（那是 DSHA 的 proot 环境里的启动参数，2026-10-16 的记录出自那里） | 要真沙箱：得换带 PID/user 命名空间与 Landlock 的内核（**自带 `bwrap` 在本机不成立**）；注意 DSH 三个 mode 都不管网络/进程可见性，读取也不受其文件边界保护 |
 
 ---
 

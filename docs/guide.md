@@ -176,7 +176,7 @@ L6 分发     ⑰ 卸载钩子 = uninstall.sh（七处残留面） ✅ ADR-017�
 | 设备 shell 通道 | ✅ **已连接**（2026-10-16），经 root：`uid=0` + SELinux `u:r:ksu:s0`；`/data/adb` 可读 | 单条命令白名单：禁脚本 / 管道 / 重定向 / 变量 / 嵌套；`sh`、`app_process`（非受管）被拦 |
 | 系统版本串（只读） | `PJD110_16.0.10.501(CN01)`；OTA `PJD110_11.F.57_2570_202608111410`（构建 2026-08-11）；`ro.product.device=OP5929L1` | 与手上全量包同版本 → 回滚套件有效，设备一旦 OTA 更高版本即过期 |
 | 启动状态（只读） | `ro.boot.flash.locked=1` · `verifiedbootstate=green` · `veritymode=enforcing` | 抽分区 / 刷写前必须结合 ARB 再评估（见 recovery） |
-| DSH 沙箱（本机实测） | `DSH_PERMISSION_MODE=danger-full-access`（`dsh-base/cordis.patch.yml:232,248` 用同一个变量同时决定沙箱 mode 与 approval）→ 沙箱短路 + 审批设成 `never`；`landlock-run --probe` **rc=125**、`bwrap` **未安装** → **受限模式是 fail-closed**（bash 直接不可用，不是变受限） | 容器方案若要真沙箱，必须自带 `bwrap` 或换有 Landlock 的内核；且 DSH 的三个 mode **都不管网络与进程可见性**，读取路径也不受其文件边界保护 |
+| DSH 沙箱（本机实测；2026-12-21 在真 chroot 里复测） | 模块 ≤ 1.4.2.4 **不传** `DSH_PERMISSION_MODE` → DSH 出厂默认 `workspace-write` + 审批 `ask`（1.5.0.4 起按变体传 `workspace-write` / `danger-full-access`；`dsh-base/cordis.patch.yml:265,281` 用同一个变量同时决定沙箱 mode 与 approval）；`landlock-run --probe` **rc=125**、`bwrap` **未安装**且放进容器也起不来（PID 命名空间缺失）、`unshare -Urm` **EINVAL**（user 命名空间缺失）→ **受限模式是 fail-closed**（bash 直接不可用，不是变受限）。2026-10-16 记的 `danger-full-access` 与 `unshare -Urm` 可用出自 DSHA 的 proot 环境，不是本模块 | 容器方案要真沙箱，只能换带 PID/user 命名空间与 Landlock 的内核（自带 `bwrap` 在本机不成立）；且 DSH 的三个 mode **都不管网络与进程可见性**，读取路径也不受其文件边界保护 |
 | 已装模块（10 个，实读；2026-10-18 起含 **`chroot-distro`**） | `WorkSettingPro` `chroot-distro` `hma_oss_zygisk` **`magic_mount_rs`**（元模块）`playintegrityfix` `rezygisk` `treat_wheel` `tricky_store` `ufi-manager` `zygisk_lsposed` | 换 / 升级模块时的冲突面已可见 |
 
 ---
