@@ -130,6 +130,12 @@
 - **正确做法**：安装逻辑全部放在 `customize.sh`，**包根不要出现 `install.sh`**。判据：`unzip -l 包 | grep -x 'install.sh'` 必须为空；本仓 `tools/build-module.py` 与 `--selftest` 都会拦。
 - **附带坑**：安装器解包后会 `set_perm_recursive $MODPATH 0 0 0755 0644` —— **文件一律 0644**。所以模块根 `service.sh`（开机钩子）的可执行位必须在 `customize.sh` 里补（`set_perm … 0755` 或 `chmod`），否则重启后钩子不会执行，而且**不报错**。
 
+### A24. 在实验里绑系统挂载，或在容器里裸跑 `unshare -m` —— 挂载被传播出去，坏的是整机
+- **症状**：2026-12-21 验证只读层判定时，把 `/system` bind 到一块私有 tmpfs 上当"只读层"，再往上叠一个 rw bind —— 整机异常（弹窗加载不出字体、MT 管理器读根目录数值异常、安装器装不了包），重启才恢复。同一天：在容器里 `unshare -m`（传播不变）+ `mount --bind / /`，宿主挂载表里多出 15 条 rootfs 自绑，壳的 10 个挂点各叠了 17 行。
+- **为什么错**：这台设备的 `/data`（`shared:60`）与根挂载（共享组 1；各应用自己的命名空间里它是这组的从属 `master:1`）都是**共享传播**。内核的规则是「往一个共享挂载的 bind 上挂东西，会挂到它的所有同伴上」—— 同伴包括真挂载本身和**别的命名空间**里的副本。`/system` 在这台机上不是独立挂载，而是根挂载上的目录，它的 bind 就是根挂载的同伴；叠上去的挂载被传播到根挂载的根上，所有应用都看不见系统分区了。`unshare -m` 默认应把传播改成私有（util-linux 默认 `--propagation private`）；传播不变时子命名空间里的挂载会漏回宿主，自绑叠在共享的自绑上还会叠乘（1→3→7→15）。
+- **正确做法**：① 实验只碰 `/data/local/tmp` 下的私有 tmpfs，**绝不 bind `/system`、`/vendor`、`/product` 这类系统挂载**；要"只读层"就在 tmpfs 上用 busybox 的按挂载 `remount,ro,bind` 造。② 容器里做挂载实验先停容器；`unshare -m` 用默认的私有传播，并先确认 `/` 是挂载点（chroot 里通常不是）。③ 实验脚本的清理放 `trap`，输出别接 `head`（SIGPIPE 会杀掉脚本、跳过清理）。
+- **判据**：实验脚本里出现 `/system`、`/vendor`、`/product`、或 `/data` 里 `/data/local/tmp` 以外路径的 bind，先停下来重想。
+
 ---
 
 # B. 进阶（Advance）——每一条都写了"触发条件"
