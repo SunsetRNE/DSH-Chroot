@@ -685,6 +685,74 @@ fi
 rm -rf "$T15" "$PKG15" "$PKG15B" 2>/dev/null || true
 
 echo
+echo "== 6.4) 完整自举时 inbox 同时有 ssh 与 bridge 两层：各记各的版本号 =="
+# 真机 2026-12-20：完整自举是「先验两层、再装两层」，opt_layer_install 当时读全局 _opt_ver（验完停在
+# bridge 的版本），ssh 层的 .layer 被写成 bridge 的 1.0.1。修之前这一节的 (a)(b) 两条都红。
+T17=$(mktemp -d /tmp/dsh-svc-test.XXXXXX)
+PKG17=$(mktemp -d /tmp/dsh-pkg.XXXXXX)
+PKG17B=$(mktemp -d /tmp/dsh-pkg.XXXXXX)
+B17() { DSH_ROOT="$T17" sh "$SVC" bootstrap --offline 2>&1; }
+_layer_ver() { sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$1/.layer" 2>/dev/null; }
+_layer_sha() { sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p' "$1/.layer" 2>/dev/null; }
+make_layer node 24.19.0 "$PKG17"; make_layer dsh 0.2.0-rc.2 "$PKG17"
+ssh_layer "$PKG17" 1.0.0 ""; bridge_layer "$PKG17" 1.0.1 ""
+printf '{"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2"}\n' >"$T17/manifest.json"
+for _f in node-24.19.0.tar.gz node.json dsh-0.2.0-rc.2.tar.gz dsh.json \
+         ssh-1.0.0.tar.gz ssh.json bridge-1.0.1.tar.gz bridge.json; do
+    DSH_ROOT="$T17" sh "$SVC" install "$PKG17/$_f" >/dev/null 2>&1
+done
+_ssh_sha=$(sha256sum "$PKG17/ssh-1.0.0.tar.gz" | cut -d' ' -f1)
+_bridge_sha=$(sha256sum "$PKG17/bridge-1.0.1.tar.gz" | cut -d' ' -f1)
+# (a) 首次完整自举：ssh 记 1.0.0、bridge 记 1.0.1，哈希各是各的
+_out=$(B17); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$(_layer_ver "$T17/base/ssh")" = "1.0.0" ] && [ "$(_layer_sha "$T17/base/ssh")" = "$_ssh_sha" ] \
+   && [ "$(_layer_ver "$T17/base/bridge")" = "1.0.1" ] && [ "$(_layer_sha "$T17/base/bridge")" = "$_bridge_sha" ] \
+   && printf '%s' "$_out" | grep -q 'ssh=1.0.0 bridge=1.0.1'; then
+    _ok "完整自举 + 两层可选层都在 inbox：ssh 记 1.0.0、bridge 记 1.0.1"
+else
+    _no "完整自举时可选层的版本号串了" "rc=$_rc ssh=$(_layer_ver "$T17/base/ssh") bridge=$(_layer_ver "$T17/base/bridge"): $_out"
+fi
+# (b) 换一份 ssh（同版本、不同内容）：只重装 ssh（仍是 1.0.0），bridge 复用（仍是 1.0.1）
+ssh_layer "$PKG17B" 1.0.0 "另一个内容"
+DSH_ROOT="$T17" sh "$SVC" install "$PKG17B/ssh-1.0.0.tar.gz" >/dev/null 2>&1
+DSH_ROOT="$T17" sh "$SVC" install "$PKG17B/ssh.json" >/dev/null 2>&1
+_ssh_sha_b=$(sha256sum "$PKG17B/ssh-1.0.0.tar.gz" | cut -d' ' -f1)
+_out=$(B17); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$(_layer_ver "$T17/base/ssh")" = "1.0.0" ] && [ "$(_layer_sha "$T17/base/ssh")" = "$_ssh_sha_b" ] \
+   && [ -f "$T17/base/ssh/EXTRA" ] \
+   && [ "$(_layer_ver "$T17/base/bridge")" = "1.0.1" ] && [ "$(_layer_sha "$T17/base/bridge")" = "$_bridge_sha" ] \
+   && printf '%s' "$_out" | grep -q 'bridge 层已是 1.0.1'; then
+    _ok "完整自举 + 换 ssh：只重装 ssh（仍是 1.0.0），bridge 复用（仍是 1.0.1）"
+else
+    _no "完整自举换 ssh 时版本号串了" "rc=$_rc ssh=$(_layer_ver "$T17/base/ssh") bridge=$(_layer_ver "$T17/base/bridge"): $_out"
+fi
+# (c) 再自举：两层本体与两层可选层都与已装一致 → already-ready（10）
+_out=$(B17); _rc=$?
+if [ "$_rc" -eq 10 ]; then
+    _ok "完整自举 + 两层可选层都在：一致时 already-ready（10）"
+else
+    _no "完整自举 + 两层可选层都在时不是 10" "rc=$_rc: $_out"
+fi
+# (d) 已经错标的层要能自愈：把 ssh 层的 .layer 版本号改错（哈希不动）再自举 —— 不能停在 already-ready，
+#     ssh 被重装回 1.0.0，bridge 不动。只比哈希的话这一条永远 already-ready，版本号再也改不回来。
+sed 's/"version":"1.0.0"/"version":"1.0.1"/' "$T17/base/ssh/.layer" >"$T17/base/ssh/.layer.tmp"
+mv "$T17/base/ssh/.layer.tmp" "$T17/base/ssh/.layer"
+_out=$(B17); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$(_layer_ver "$T17/base/ssh")" = "1.0.0" ] && [ "$(_layer_sha "$T17/base/ssh")" = "$_ssh_sha_b" ] \
+   && [ "$(_layer_ver "$T17/base/bridge")" = "1.0.1" ] && [ "$(_layer_sha "$T17/base/bridge")" = "$_bridge_sha" ]; then
+    _ok "ssh 层的版本号被写错后再自举：重装回 1.0.0，bridge 不动"
+else
+    _no "ssh 层版本号写错后没改回来" "rc=$_rc ssh=$(_layer_ver "$T17/base/ssh"): $_out"
+fi
+_out=$(B17); _rc=$?
+if [ "$_rc" -eq 10 ]; then
+    _ok "自愈之后再自举：already-ready（10）"
+else
+    _no "自愈之后不是 10" "rc=$_rc: $_out"
+fi
+rm -rf "$T17" "$PKG17" "$PKG17B" 2>/dev/null || true
+
+echo
 echo "== 6.5) 幂等靠对账，不靠「一旦 ready 就永远回 10」"
 run_has "inbox 没变 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
 # 装完删 tarball 省空间：已装层保留，不算缺件

@@ -2,13 +2,17 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.4.2.4（未发布）
+
+- **完整自举时 ssh 层的版本号被写成 bridge 层的** —— 真机 2026-12-20：inbox 里同时有 ssh 与 bridge 两层 tarball 时，完整自举是「先验两层、再装两层」，而 `opt_layer_install` 读的是全局 `_opt_ver`，验完两层它停在 bridge 的版本，ssh 层的 `.layer` 于是记成 1.0.1（内容哈希仍是 1.0.0 的 `3fce2ae0…`，功能正常），并且白白重装一遍。现在版本由调用方按层传入（`$_ssh_ver` / `$_bridge_ver`），没传就拒绝装。另外，可选层「与已装一致」现在还要比版本号：只比哈希的话，已经错标的层永远一致，再自举也改不回来（设备上那一层就是这样）。`c0a78d8`（桥接层）引入，契约测试原先只单测了一层。`tools/test-service.sh` 新增 6.4：完整自举 + 两层可选层都在 inbox，ssh 记 1.0.0、bridge 记 1.0.1；换 ssh 只重装 ssh、bridge 复用；把 ssh 的版本号写错后再自举会重装回 1.0.0（201 → 206 条；修之前这三条红）。真机：修好的壳对真的 `/data/local/dsh` 自举，ssh 层 1.0.1 → 1.0.0，再自举 already-ready；带 ssh + bridge 两层的 `verify-runtime.sh` 54/54。
+
 ## v1.4.1.4（未发布）
 
 - **基线抬到 DSH 0.3.0-rc.4（台账 `seq=4`）** —— DSH 0.3.0-rc.2 → 0.3.0-rc.4（npm `next` 通道，2026-12-17 发布），floor 跟 baked。`engines` 与 rc.2 相同（`node ^24.22.3 || >=26.13.1`），所以 Node 仍 26.15.0、`NODE_FLOOR` 仍 26.13.1。上游变化：rc.3 默认启用自动电脑操作（CUA）插件，并修掉聊天模式启用插件时多带非预期工具的问题；rc.4 让 Bash 工具可以省略 `description`。依赖名集合与 rc.2 相同，cordis `~4.2.0 → ~4.2.1`、schemastery `~3.20.0 → ~3.20.1`。见 [docs/baseline.md §6](docs/baseline.md)。
 - **payload 四层重烘（`tools/bake.sh`，arm64 烘焙机，2026-12-20）** —— 两次独立安装的树哈希相同（48,545 项，aggregate `36298481…`）。`dsh-0.3.0-rc.4.tar.gz` 225,768,927 字节 · sha256 `106da072…`；node（`a82dfb83…`）/ ssh 1.0.0（`3fce2ae0…`）/ bridge 1.0.1（`2d953e20…`）三层与上一版逐字节相同，设备上已装的不用换。烘焙机宿主路径冒烟：`dsh --version` = 0.3.0-rc.4、node-pty 起 PTY、sdk 握手 1404 ms。安装树基准（`npm-shrinkwrap.json` / `tree.sha256` / `SOURCE.json`）与 `manifest.layers` 已回写真值。见 [docs/payload.md §4](docs/payload.md)。
 - **桥接层的 `dsh-client-store` 钉在 0.3.0-rc.2 不动** —— 与 0.3.0-rc.4 的包逐字节相同（只差版本号与 cordis 的 peer 范围 `~4.2.0 → ~4.2.1`），所以桥接层不重打；桥接 import 的 DSH 内部模块在 rc.4 的树里都还在（静态核对），真机端到端待复验。
 - **门禁** —— 整套 23 步全绿：版本闸门 98 条向量 × 4 个实现、`test-versioning` 26/26、`vendor-check`、`build-module --selftest` 26/26、dash + mksh 双端的 `test-service` 201 条 / `test-diag` / `test-dsh-ctl` / `verify-gate-device` 98/98 / `test-sdk-protocol`、`test-json`、`test-webui`、payload 构建器自测、桥接单元测试。
-- **真机复验待做** —— 刷入 1.4.1.4、投递新的 dsh 层、`bootstrap --offline`、`verify-runtime.sh` 与四件复验。
+- **真机已复验（2026-12-20）** —— 刷入 1.4.1.4 后开机钩子按新 manifest 拒绝旧的 rc.2 层（`below-floor`），投递新的 dsh 层并自举后起来。带 ssh + bridge 两层的 `verify-runtime.sh` 54/54（用的是下一条那个修好的壳）；容器内 node / `dsh --version` / PTY 两路 / sdk 握手 / DNS / TLS 全过，web 带 token 200、不带 401，桥接 `initialize` + `session/list` 在 rc.4 上通。
 
 ## v1.4.1.3（未发布）
 

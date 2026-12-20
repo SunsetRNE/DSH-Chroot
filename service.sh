@@ -1519,16 +1519,22 @@ opt_layer_verify() { # $1=层名 $2=tarball $3=sha256
 
 # 可选层装进它的目录：已装层的版本与内容哈希都和 inbox 的 tarball 相同才复用（与 Node 层同一个规矩）。
 # 失败时已经 mark，调用方直接 return 40。
-opt_layer_install() { # $1=层名 $2=层目录 $3=ok 函数名 $4=安装函数名 $5=tarball $6=sha256（版本取自 _opt_ver）
-    _oi_kind=$1; _oi_dir=$2; _oi_ok=$3; _oi_install=$4; _oi_tar=$5; _oi_sha=$6
+# 版本由调用方按层传进来（$7），**不读全局 `_opt_ver`**：完整自举是「先验两层、再装两层」，验完 `_opt_ver`
+# 停在最后一层 —— 真机 2026-12-20：inbox 同时有 ssh 与 bridge 时，ssh 层的 .layer 被写成 bridge 的 1.0.1。
+opt_layer_install() { # $1=层名 $2=层目录 $3=ok 函数名 $4=安装函数名 $5=tarball $6=sha256 $7=版本
+    _oi_kind=$1; _oi_dir=$2; _oi_ok=$3; _oi_install=$4; _oi_tar=$5; _oi_sha=$6; _oi_want=${7:-}
+    if [ -z "$_oi_want" ]; then
+        log "$_oi_kind 层没有版本号（调用方没传）—— 不装"
+        mark "BOOTSTRAP switch-failed"; return 40
+    fi
     _oi_ver=$(json_field "$_oi_dir/.layer" version)
     _oi_cur=$(json_field "$_oi_dir/.layer" sha256)
-    if "$_oi_ok" && [ -n "$_oi_ver" ] && [ "$_oi_ver" = "$_opt_ver" ] \
+    if "$_oi_ok" && [ -n "$_oi_ver" ] && [ "$_oi_ver" = "$_oi_want" ] \
         && [ -n "$_oi_sha" ] && [ "$_oi_sha" = "$_oi_cur" ]; then
         log "$_oi_kind 层已是 $_oi_ver（sha256 与 inbox 一致），复用（不重装）"
         chmod 644 "$_oi_dir/.layer" 2>/dev/null || true
     else
-        if ! "$_oi_install" "$_oi_tar" "$_opt_ver" "$_oi_sha"; then
+        if ! "$_oi_install" "$_oi_tar" "$_oi_want" "$_oi_sha"; then
             log "$_oi_kind 层安装失败（解包或切换）"
             mark "BOOTSTRAP switch-failed"; return 40
         fi
@@ -1559,11 +1565,17 @@ do_bootstrap() {
     if [ -n "$_ssh_tar" ]; then
         _ssh_sha=$(sha256sum "$_ssh_tar" 2>/dev/null | cut -d' ' -f1)
         if [ -z "$_ssh_sha" ] || [ "$_ssh_sha" != "$(json_field "$SSH_DIR/.layer" sha256)" ]; then _ssh_same=0; fi
+        # 版本号也要对得上才算「一致」：只比哈希的话，被写错版本号的层（真机 2026-12-20：ssh 层记成
+        # bridge 的 1.0.1）永远一致，再自举也改不回来。
+        if [ "$_ssh_same" -eq 1 ] \
+           && [ "$(json_field "$INBOX_DIR/ssh.json" version)" != "$(json_field "$SSH_DIR/.layer" version)" ]; then _ssh_same=0; fi
     fi
     _bridge_sha=""; _bridge_same=1
     if [ -n "$_bridge_tar" ]; then
         _bridge_sha=$(sha256sum "$_bridge_tar" 2>/dev/null | cut -d' ' -f1)
         if [ -z "$_bridge_sha" ] || [ "$_bridge_sha" != "$(json_field "$BRIDGE_DIR/.layer" sha256)" ]; then _bridge_same=0; fi
+        if [ "$_bridge_same" -eq 1 ] \
+           && [ "$(json_field "$INBOX_DIR/bridge.json" version)" != "$(json_field "$BRIDGE_DIR/.layer" version)" ]; then _bridge_same=0; fi
     fi
 
     if [ -z "$_node_tar" ] || [ -z "$_dsh_tar" ]; then
@@ -1608,11 +1620,11 @@ do_bootstrap() {
             fi
             _sb_done=""
             if [ "$_ssh_same" -eq 0 ]; then
-                opt_layer_install ssh "$SSH_DIR" ssh_ok install_ssh_layer "$_ssh_tar" "$_ssh_sha" || return 40
+                opt_layer_install ssh "$SSH_DIR" ssh_ok install_ssh_layer "$_ssh_tar" "$_ssh_sha" "$_ssh_ver" || return 40
                 _sb_done="ssh=$_ssh_ver"
             fi
             if [ "$_bridge_same" -eq 0 ]; then
-                opt_layer_install bridge "$BRIDGE_DIR" bridge_ok install_bridge_layer "$_bridge_tar" "$_bridge_sha" || return 40
+                opt_layer_install bridge "$BRIDGE_DIR" bridge_ok install_bridge_layer "$_bridge_tar" "$_bridge_sha" "$_bridge_ver" || return 40
                 _sb_done="${_sb_done:+$_sb_done }bridge=$_bridge_ver"
             fi
             log "bootstrap 完成（只装了可选层）：$_sb_done"
@@ -1736,7 +1748,7 @@ do_bootstrap() {
 
     # --- 可选层：版本与内容哈希都对得上才复用，和 Node 层同一个规矩 ---
     if [ -n "$_ssh_tar" ]; then
-        opt_layer_install ssh "$SSH_DIR" ssh_ok install_ssh_layer "$_ssh_tar" "$_ssh_sha" \
+        opt_layer_install ssh "$SSH_DIR" ssh_ok install_ssh_layer "$_ssh_tar" "$_ssh_sha" "$_ssh_ver" \
             || { boot_write failed unpacking 70 "switch-failed" ""; return 40; }
     elif [ -d "$SSH_DIR" ]; then
         log "inbox 里没有 ssh-*.tar.gz，已装的 ssh 层保留"
@@ -1744,7 +1756,7 @@ do_bootstrap() {
         log "inbox 里没有 ssh-*.tar.gz，base/ssh 也没有：sshd 不会起（可选层，ADR-033）"
     fi
     if [ -n "$_bridge_tar" ]; then
-        opt_layer_install bridge "$BRIDGE_DIR" bridge_ok install_bridge_layer "$_bridge_tar" "$_bridge_sha" \
+        opt_layer_install bridge "$BRIDGE_DIR" bridge_ok install_bridge_layer "$_bridge_tar" "$_bridge_sha" "$_bridge_ver" \
             || { boot_write failed unpacking 70 "switch-failed" ""; return 40; }
     elif [ -d "$BRIDGE_DIR" ]; then
         log "inbox 里没有 bridge-*.tar.gz，已装的 bridge 层保留"
