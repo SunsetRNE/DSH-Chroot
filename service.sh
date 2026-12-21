@@ -20,6 +20,7 @@
 #   base/dsh-<baked>/      DSH 层（dsh 树 + bin wrapper），每个 baked 一份
 #   active                 一行：DSH 层名（= payload 的 baked）
 #   inbox/                 node-<ver>.tar.gz + node.json · dsh-<baked>.tar.gz + dsh.json
+#   base/tools/            基础工具层（可选，ADR-035）：Ubuntu 24.04 arm64 的 .deb；起容器时装进 rootfs
 #
 # 测试缝（只给 tools/test-service.sh 用）: DSH_ROOT / DSH_RUNTIME=fake / DSH_FAULT=stop|switch|copy
 # DSH_ALLOW_ALPHA=1 不是测试缝：非 rc 预发布的放行开关（另见 state/allow-alpha）
@@ -56,6 +57,8 @@ SSH_STATE_DIR="$DSH_ROOT/ssh"           # 模块域里的 ssh 状态：authorize
 SSHD_PID_FILE="$RUN_DIR/sshd.pid"
 SSHD_PID_STAMP="$RUN_DIR/sshd.pid.stamp"
 BRIDGE_DIR="$BASE_DIR/bridge"           # bridge 层（可选，ADR-034）：dsh-bridge + lib/*.mjs + node_modules（真 dsh-client-store / zustand / immer）
+TOOLS_DIR="$BASE_DIR/tools"             # tools 层（可选，ADR-035）：Ubuntu 24.04 arm64 的 .deb 包；起容器时装进 rootfs
+TOOLS_FAIL_FILE="$RUN_DIR/tools.failed" # 上一次「装进 rootfs」失败的原因（成功 / 没装层时删掉）
 DSH_RUNTIME=${DSH_RUNTIME:-real}
 DSH_FAULT=${DSH_FAULT:-}
 
@@ -186,6 +189,11 @@ bridge_ok() {
     [ -f "$BRIDGE_DIR/.layer" ] && [ -x "$BRIDGE_DIR/dsh-bridge" ] && [ -f "$BRIDGE_DIR/lib/index.mjs" ] \
         && [ -f "$BRIDGE_DIR/node_modules/@deepseek-ai/dsh-client-store/package.json" ] \
         && [ -f "$BRIDGE_DIR/node_modules/zustand/package.json" ] && [ -f "$BRIDGE_DIR/node_modules/immer/package.json" ]
+}
+# tools 层装没装（可选层：inbox 里没有 tools-*.tar.gz 时 bootstrap 照常成功，容器里就是没有 git / curl 这些）
+tools_ok() {
+    [ -f "$TOOLS_DIR/.layer" ] && [ -f "$TOOLS_DIR/packages.json" ] && [ -f "$TOOLS_DIR/install.sh" ] \
+        && [ -d "$TOOLS_DIR/debs" ]
 }
 # run/sshd.pid 是不是本壳起的那个 sshd：启动时刻必须与落盘的一致（与 pid_ours 同一个道理）
 sshd_ours() {
@@ -460,6 +468,11 @@ RT_BRIDGE=$RT_ROOT/bridge
 RT_BRIDGE_LINK=/usr/local/bin/dsh-bridge
 RT_DSN_DIR=/run/dsh-chroot
 RT_DSN_FILE=$RT_DSN_DIR/dsh.json
+# tools（ADR-035）：层挂到 /opt/dsh/tools（ro）；起容器时在容器里跑层里的 install.sh，把 .deb 装进 rootfs。
+# 装没装成记在 rootfs 的戳里（/etc/dsh-chroot/tools.stamp：<版本> <tarball sha256>）—— 戳在 rootfs 里，
+# 重装 rootfs 后自然会重装。
+RT_TOOLS=$RT_ROOT/tools
+RT_TOOLS_STAMP=/etc/dsh-chroot/tools.stamp
 
 rt_container_rootfs() {
     if [ -n "${DSH_CONTAINER_ROOTFS:-}" ]; then printf '%s\n' "$DSH_CONTAINER_ROOTFS"; return 0; fi
@@ -498,7 +511,7 @@ rt_foreign_mounts() { # $1=rootfs -> 每行一个挂载点
     [ -n "$_r" ] || return 0
     awk -v r="$_r/" '$2 ~ "^" r { print $2 }' "$MOUNTS_FILE" 2>/dev/null | while IFS= read -r _m; do
         case $_m in
-            "$_r$RT_NODE"|"$_r$RT_DSH"|"$_r$RT_HOME_IN"|"$_r$RT_WS_IN"|"$_r$RT_SSH"|"$_r$RT_SSH_STATE_IN"|"$_r$RT_BRIDGE"|"$_r/proc"|"$_r/dev"|"$_r/dev/pts") ;;
+            "$_r$RT_NODE"|"$_r$RT_DSH"|"$_r$RT_HOME_IN"|"$_r$RT_WS_IN"|"$_r$RT_SSH"|"$_r$RT_SSH_STATE_IN"|"$_r$RT_BRIDGE"|"$_r$RT_TOOLS"|"$_r/proc"|"$_r/dev"|"$_r/dev/pts") ;;
             *) printf '%s\n' "$_m" ;;
         esac
     done
@@ -546,7 +559,7 @@ rt_mounts_down() {
     rt_bridge_down "$_r"              # 撤 dsh-bridge 符号链接与容器里的连接信息
     rt_workspace_link_down "$_r"      # 撤家目录里的工作区入口链接（只删自己建的那条）
     rt_resolv_down
-    for _m in "$_r$RT_SSH_STATE_IN" "$_r$RT_SSH" "$_r$RT_BRIDGE" "$_r$RT_WS_IN" "$_r$RT_HOME_IN" "$_r$RT_DSH" "$_r$RT_NODE" "$_r/dev/pts" "$_r/dev" "$_r/proc"; do
+    for _m in "$_r$RT_SSH_STATE_IN" "$_r$RT_SSH" "$_r$RT_BRIDGE" "$_r$RT_TOOLS" "$_r$RT_WS_IN" "$_r$RT_HOME_IN" "$_r$RT_DSH" "$_r$RT_NODE" "$_r/dev/pts" "$_r/dev" "$_r/proc"; do
         umount -l "$_m" 2>/dev/null || true
     done
     return 0
@@ -624,6 +637,11 @@ rt_mounts_up() { # $1=rootfs
             ln -sfn "$RT_BRIDGE/dsh-bridge" "$_r$RT_BRIDGE_LINK" 2>/dev/null \
                 || log "runtime: 建不了 $_r$RT_BRIDGE_LINK，桥接得用绝对路径调"
         fi
+    fi
+    if tools_ok; then
+        # 挂不上不挡 DSH：tools 只是容器里的命令行工具（ADR-035），装不成就少几个命令
+        rt_bind "$TOOLS_DIR" "$_r$RT_TOOLS" ro \
+            || log "runtime: ⚠️ tools 层挂不进容器（$_r$RT_TOOLS）—— 容器里没有 git / curl 这些，DSH 不受影响"
     fi
     mount -t proc proc "$_r/proc" 2>/dev/null || true    # 已被别人挂上是常态，不算错
 
@@ -752,6 +770,11 @@ rt_prepare_dirs() { # $1=rootfs
         mkdir -p "$_pd$RT_BRIDGE" "$_pd$RT_DSN_DIR" 2>/dev/null || true
         chmod 755 "$_pd$RT_BRIDGE" 2>/dev/null || true
         chmod 700 "$_pd$RT_DSN_DIR" 2>/dev/null || true
+    fi
+    # tools（ADR-035）：层装了的才准备。rootfs 里的挂载点 755（/opt/dsh 本身在上面的 755 里）。
+    if tools_ok; then
+        mkdir -p "$_pd$RT_TOOLS" 2>/dev/null || true
+        chmod 755 "$_pd$RT_TOOLS" 2>/dev/null || true
     fi
 }
 
@@ -979,6 +1002,64 @@ rt_sshd_wait() { # $1=最多等几秒
     return 1
 }
 
+# ---------- tools 层：起容器时把 .deb 装进 rootfs（ADR-035） ----------
+# 层的 .deb 挂到容器 /opt/dsh/tools，在容器里跑层里的 install.sh（dpkg --configure -a → 过滤 →
+# apt-get install，索引指到空目录）。装没装成看 rootfs 里的戳；装失败不算 DSH 起不来。
+tools_layer_stamp() { # 想要的戳：<版本> <tarball sha256>
+    printf '%s %s\n' "$(json_field "$TOOLS_DIR/.layer" version)" "$(json_field "$TOOLS_DIR/.layer" sha256)"
+}
+tools_applied() { # $1=rootfs -> 0 = rootfs 里的戳与当前层一致
+    [ -f "$1$RT_TOOLS_STAMP" ] || return 1
+    [ "$(cat "$1$RT_TOOLS_STAMP" 2>/dev/null)" = "$(tools_layer_stamp)" ]
+}
+# rootfs 的 os-release：读 /usr/lib/os-release 这个真文件（/etc/os-release 常是指向它的符号链接，
+# 绝对链接从宿主看会跑到宿主的同名路径去）。
+rt_os_release() { # $1=rootfs
+    _or="$1/usr/lib/os-release"
+    if [ ! -f "$_or" ] && [ -f "$1/etc/os-release" ] && [ ! -L "$1/etc/os-release" ]; then _or="$1/etc/os-release"; fi
+    [ -f "$_or" ] || return 1
+    cat "$_or" 2>/dev/null
+}
+tools_distro_ok() { # $1=rootfs -> 0 = Ubuntu 24.04（noble）；这一层只按它烘
+    _od=$(rt_os_release "$1") || return 1
+    printf '%s\n' "$_od" | grep -q '^ID=ubuntu$' || return 1
+    printf '%s\n' "$_od" | grep -q '^VERSION_CODENAME=noble$' || return 1
+    return 0
+}
+tools_apply_fail() { # $1=原因：记账（status / diag 读）+ 记一行日志
+    ( umask 077; printf '%s\n' "$1" >"$TOOLS_FAIL_FILE" ) 2>/dev/null || true
+    log "runtime: ⚠️ tools 层没装进 rootfs（$1）—— 容器里没有 git / curl 这些，DSH 不受影响（看 $LOG_DIR/tools.log）"
+    return 1
+}
+rt_tools_apply() { # $1=rootfs -> 0 已在 / 装好了；非 0 = 没装成（原因已记进 run/tools.failed）
+    _ta=$1
+    rm -f "$TOOLS_FAIL_FILE" 2>/dev/null || true
+    tools_ok || return 0
+    tools_applied "$_ta" && { log "runtime: tools 层 $(json_field "$TOOLS_DIR/.layer" version) 已在 rootfs 里（跳过）"; return 0; }
+    if ! grep -q " $_ta$RT_TOOLS " "$MOUNTS_FILE" 2>/dev/null; then
+        tools_apply_fail "层没挂到 $_ta$RT_TOOLS"; return 1
+    fi
+    if ! tools_distro_ok "$_ta"; then
+        tools_apply_fail "rootfs 不是 Ubuntu 24.04（noble），这一层只按它烘的"; return 1
+    fi
+    _ta_log="$LOG_DIR/tools.log"
+    : >"$_ta_log" 2>/dev/null || true
+    chmod 600 "$_ta_log" 2>/dev/null || true
+    if ! chroot "$_ta" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        DEBIAN_FRONTEND=noninteractive /bin/sh "$RT_TOOLS/install.sh" >>"$_ta_log" 2>&1; then
+        tools_apply_fail "install.sh 失败（看 $_ta_log）"; return 1
+    fi
+    mkdir -p "$_ta${RT_TOOLS_STAMP%/*}" 2>/dev/null || true
+    _ta_tmp="$_ta$RT_TOOLS_STAMP.tmp.$$"
+    if ! ( umask 022; printf '%s\n' "$(tools_layer_stamp)" >"$_ta_tmp" ) 2>/dev/null \
+        || ! mv "$_ta_tmp" "$_ta$RT_TOOLS_STAMP" 2>/dev/null; then
+        rm -f "$_ta_tmp" 2>/dev/null || true
+        tools_apply_fail "写不了 $_ta$RT_TOOLS_STAMP"; return 1
+    fi
+    log "runtime: tools 层 $(json_field "$TOOLS_DIR/.layer" version) 已装进 rootfs"
+    return 0
+}
+
 rt_real_start() {
     rt_runtime_opts
     _r=$(rt_container_rootfs)
@@ -1007,6 +1088,8 @@ rt_real_start() {
     if _fsum=$(rt_foreign_summary "$_r"); then
         log "runtime: ⚠️ rootfs 下有 $_fsum 壳没登记的挂载（chroot-distro 的 android-bind？）—— 容器里的进程能碰到它们"
     fi
+    # tools 层（ADR-035）：挂载完成之后、起 DSH 之前装进 rootfs。装不成不算 DSH 起不来。
+    rt_tools_apply "$_r" || true
     # sshd 与 DSH 谁先起都行；放在 DSH 前面：DSH 起不来时还能 ssh 进去看。sshd 起不来不算 DSH 起不来。
     if ssh_ok; then
         rt_sshd_start "$_r" || log "runtime: ⚠️ sshd 没起来（看 $LOG_DIR/sshd.log）；DSH 不受影响"
@@ -1234,6 +1317,15 @@ do_status() {
     else
         printf 'bridge    : 未装（可选层：inbox 里放 bridge-*.tar.gz + bridge.json 再 bootstrap）\n'
     fi
+    if ! tools_ok; then
+        printf 'tools     : 未装（可选层：inbox 里放 tools-*.tar.gz + tools.json 再 bootstrap）\n'
+    elif tools_applied "$(rt_container_rootfs)"; then
+        printf 'tools     : 已装（%s；已装进 rootfs）\n' "$(json_field "$TOOLS_DIR/.layer" version)"
+    elif [ -f "$TOOLS_FAIL_FILE" ]; then
+        printf 'tools     : 已装（%s；没装进 rootfs：%s）\n' "$(json_field "$TOOLS_DIR/.layer" version)" "$(cat "$TOOLS_FAIL_FILE" 2>/dev/null)"
+    else
+        printf 'tools     : 已装（%s；还没装进 rootfs：起容器时装）\n' "$(json_field "$TOOLS_DIR/.layer" version)"
+    fi
     if [ -f "$RUN_DIR/layers-rw" ]; then
         printf 'layers    : rw（只读挂载失败：版本层完整性保护缺失，见 ADR-009/ADR-029）\n'
     fi
@@ -1275,9 +1367,15 @@ do_status_json() {
     fi
     _sshport=""; [ "$_sshstate" != missing ] && _sshport=$RT_SSH_PORT
     _brok=0; bridge_ok && _brok=1
+    _rf=$(rt_container_rootfs)
+    _tok=0; _tver=""; _tap=0
+    if tools_ok; then
+        _tok=1
+        _tver=$(json_field "$TOOLS_DIR/.layer" version)
+        tools_applied "$_rf" && _tap=1
+    fi
     _lrw=0; [ -f "$RUN_DIR/layers-rw" ] && _lrw=1
     version_collect
-    _rf=$(rt_container_rootfs)
     _active=$(active_raw 2>/dev/null) || _active=""
 
     J=""
@@ -1308,7 +1406,7 @@ do_status_json() {
         done <"$SSH_STATE_DIR/authorized_keys"; printf '%s' "$J")
         jcat "$_keys"
     fi
-    jr ']},"bridge":{"installed":'; jb "$_brok"; jr '},"layersRw":'; jb "$_lrw"; jr ',"foreignMounts":['
+    jr ']},"bridge":{"installed":'; jb "$_brok"; jr '},"tools":{"installed":'; jb "$_tok"; jr ',"version":'; jsn "$_tver"; jr ',"applied":'; jb "$_tap"; jr '},"layersRw":'; jb "$_lrw"; jr ',"foreignMounts":['
     # 壳没登记的挂载（相对 rootfs）
     _fm=$(rt_foreign_mounts "$_rf" | { J=""; _sep=""; while IFS= read -r _m; do
         [ -n "$_m" ] || continue
@@ -1317,9 +1415,9 @@ do_status_json() {
     jcat "$_fm"
     jr '],"port":'; jn "$_port"; jr ',"dshJsonStale":'; jb "$_stale"; jr ',"startedAt":'; jsn "$_started"
     jr ',"bootstrap":'; jt "$(boot_state)"; jr ',"mode":"local","active":'; jsn "$_active"; jr ',"layers":['
-    # 四层
+    # 五层
     _sep=""
-    for _pair in "node node" "dsh dsh-${_active}" "ssh ssh" "bridge bridge"; do
+    for _pair in "node node" "dsh dsh-${_active}" "ssh ssh" "bridge bridge" "tools tools"; do
         _kind=${_pair%% *}; _ldir=${_pair#* }
         _lver=""; _lsha=""; _lst=missing; _lpin=""; _lmatch=null
         if [ -f "$BASE_DIR/$_ldir/.layer" ]; then
@@ -1415,6 +1513,16 @@ install_bridge_layer() { # $1=tarball $2=版本 $3=sha256（写进 .layer，下�
     promote_layer "$_bs" "$BRIDGE_DIR"
 }
 
+install_tools_layer() { # $1=tarball $2=版本 $3=sha256（写进 .layer，下次自举靠它对账）
+    _ts="$BASE_DIR/.staging-tools"
+    rm -rf "$_ts" 2>/dev/null || true
+    mkdir -p "$_ts" 2>/dev/null || true
+    tar -xzf "$1" -C "$_ts" 2>/dev/null || return 1
+    printf '{"layer":"tools","version":"%s","sha256":"%s"}\n' "$2" "${3-}" >"$_ts/.layer" 2>/dev/null || true
+    chmod 644 "$_ts/.layer" 2>/dev/null || true
+    promote_layer "$_ts" "$TOOLS_DIR"
+}
+
 # 校验链①：旁挂清单必须存在、schema/layer 要认得、sha256 要对得上。
 # 缺清单就等于不校验 —— 不放行（原来没有清单时直接跳过校验）。
 verify_sidecar() { # $1=kind(node|dsh) $2=tarball $3=实际 sha256 -> 0 通过 / 1 失败
@@ -1465,7 +1573,7 @@ layer_meta_check() { # $1=kind $2=tarball $3=旁挂清单 -> 0 一致 / 1 不一
             _ua="version=$(json_field "$_um" version) pnpm=$(json_field "$_um" pnpm)"
             _ub="version=$(json_field "$_uj" version) pnpm=$(json_field "$_uj" pnpm)"
             ;;
-        ssh|bridge)
+        ssh|bridge|tools)
             _ua="version=$(json_field "$_um" version)"
             _ub="version=$(json_field "$_uj" version)"
             ;;
@@ -1576,7 +1684,8 @@ do_bootstrap() {
     _dsh_tar=$(first_match "$INBOX_DIR/dsh-*.tar.gz") || _dsh_tar=""
     _ssh_tar=$(first_match "$INBOX_DIR/ssh-*.tar.gz") || _ssh_tar=""            # 可选层（ADR-033）
     _bridge_tar=$(first_match "$INBOX_DIR/bridge-*.tar.gz") || _bridge_tar=""   # 可选层（ADR-034）
-    _ssh_ver=""; _bridge_ver=""
+    _tools_tar=$(first_match "$INBOX_DIR/tools-*.tar.gz") || _tools_tar=""      # 可选层（ADR-035）
+    _ssh_ver=""; _bridge_ver=""; _tools_ver=""
     _ready=0
     [ "$(boot_state)" = "ready" ] && _ready=1
     # 可选层：inbox 里新放了一份（已装的那份哈希对不上）也算「没就绪」，要走到下面去装
@@ -1597,14 +1706,23 @@ do_bootstrap() {
            && [ "$(json_field "$INBOX_DIR/bridge.json" version)" != "$(json_field "$BRIDGE_DIR/.layer" version)" ]; then _bridge_same=0; fi
     fi
 
+    _tools_sha=""; _tools_same=1
+    if [ -n "$_tools_tar" ]; then
+        _tools_sha=$(sha256sum "$_tools_tar" 2>/dev/null | cut -d' ' -f1)
+        if [ -z "$_tools_sha" ] || [ "$_tools_sha" != "$(json_field "$TOOLS_DIR/.layer" sha256)" ]; then _tools_same=0; fi
+        # 版本号也要对得上才算「一致」（与 ssh / bridge 同一个规矩）
+        if [ "$_tools_same" -eq 1 ] \
+           && [ "$(json_field "$INBOX_DIR/tools.json" version)" != "$(json_field "$TOOLS_DIR/.layer" version)" ]; then _tools_same=0; fi
+    fi
+
     if [ -z "$_node_tar" ] || [ -z "$_dsh_tar" ]; then
         if [ "$_ready" -eq 1 ]; then
             # 装完就把 inbox 里的 tarball 删掉省空间是常见做法：已装层保留，不算缺件
-            if [ -z "$_ssh_tar" ] && [ -z "$_bridge_tar" ]; then
+            if [ -z "$_ssh_tar" ] && [ -z "$_bridge_tar" ] && [ -z "$_tools_tar" ]; then
                 log "inbox 里没有完整的 payload，已装层保留；要换层就把四个文件都放回 inbox"
                 mark "BOOTSTRAP already-ready"; return 10
             fi
-            if [ "$_ssh_same" -eq 1 ] && [ "$_bridge_same" -eq 1 ]; then
+            if [ "$_ssh_same" -eq 1 ] && [ "$_bridge_same" -eq 1 ] && [ "$_tools_same" -eq 1 ]; then
                 log "inbox 里没有 node / dsh 的 tarball（已装层保留），可选层与已装的一致：already ready"
                 mark "BOOTSTRAP already-ready"; return 10
             fi
@@ -1622,6 +1740,10 @@ do_bootstrap() {
             if [ "$_sb_ok" -eq 1 ] && [ "$_bridge_same" -eq 0 ]; then
                 opt_layer_verify bridge "$_bridge_tar" "$_bridge_sha" || _sb_ok=0
                 _bridge_ver=$_opt_ver
+            fi
+            if [ "$_sb_ok" -eq 1 ] && [ "$_tools_same" -eq 0 ]; then
+                opt_layer_verify tools "$_tools_tar" "$_tools_sha" || _sb_ok=0
+                _tools_ver=$_opt_ver
             fi
             if [ "$_sb_ok" -ne 1 ]; then
                 if [ -n "$_sb_keep" ]; then
@@ -1646,6 +1768,11 @@ do_bootstrap() {
                 opt_layer_install bridge "$BRIDGE_DIR" bridge_ok install_bridge_layer "$_bridge_tar" "$_bridge_sha" "$_bridge_ver" || return 40
                 _sb_done="${_sb_done:+$_sb_done }bridge=$_bridge_ver"
             fi
+            if [ "$_tools_same" -eq 0 ]; then
+                opt_layer_install tools "$TOOLS_DIR" tools_ok install_tools_layer "$_tools_tar" "$_tools_sha" "$_tools_ver" || return 40
+                _sb_done="${_sb_done:+$_sb_done }tools=$_tools_ver"
+                log "tools 层已就位；.deb 装进 rootfs 在起容器时做（start / 重启 / 开机）"
+            fi
             log "bootstrap 完成（只装了可选层）：$_sb_done"
             mark "BOOTSTRAP ok"; return 0
         fi
@@ -1669,7 +1796,7 @@ do_bootstrap() {
     _cur_node_sha=$(json_field "$NODE_DIR/.layer" sha256)
     _cur_dsh_sha=$(json_field "$(dsh_dir_of "$(active_layer 2>/dev/null || true)")/.layer" sha256)
     if [ "$_ready" -eq 1 ] && [ -n "$_node_sha" ] && [ "$_node_sha" = "$_cur_node_sha" ] \
-        && [ -n "$_dsh_sha" ] && [ "$_dsh_sha" = "$_cur_dsh_sha" ] && [ "$_ssh_same" -eq 1 ] && [ "$_bridge_same" -eq 1 ]; then
+        && [ -n "$_dsh_sha" ] && [ "$_dsh_sha" = "$_cur_dsh_sha" ] && [ "$_ssh_same" -eq 1 ] && [ "$_bridge_same" -eq 1 ] && [ "$_tools_same" -eq 1 ]; then
         log "bootstrap already ready"; mark "BOOTSTRAP already-ready"; return 10
     fi
     if [ "$_ready" -eq 1 ]; then
@@ -1712,6 +1839,11 @@ do_bootstrap() {
         opt_layer_verify bridge "$_bridge_tar" "$_bridge_sha" \
             || { [ -n "$_opt_err" ] && boot_write failed verifying 40 "$_opt_err" ""; return 30; }
         _bridge_ver=$_opt_ver
+    fi
+    if [ -n "$_tools_tar" ]; then
+        opt_layer_verify tools "$_tools_tar" "$_tools_sha" \
+            || { [ -n "$_opt_err" ] && boot_write failed verifying 40 "$_opt_err" ""; return 30; }
+        _tools_ver=$_opt_ver
     fi
 
     # manifest.layers 里 base/node 与 base/dsh-<ver> 的哈希是发布时钉死的真值，
@@ -1782,6 +1914,15 @@ do_bootstrap() {
     else
         log "inbox 里没有 bridge-*.tar.gz，base/bridge 也没有：桥接不可用（可选层，ADR-034）"
     fi
+    if [ -n "$_tools_tar" ]; then
+        opt_layer_install tools "$TOOLS_DIR" tools_ok install_tools_layer "$_tools_tar" "$_tools_sha" "$_tools_ver" \
+            || { boot_write failed unpacking 70 "switch-failed" ""; return 40; }
+        log "tools 层已就位；.deb 装进 rootfs 在起容器时做（start / 重启 / 开机）"
+    elif [ -d "$TOOLS_DIR" ]; then
+        log "inbox 里没有 tools-*.tar.gz，已装的 tools 层保留"
+    else
+        log "inbox 里没有 tools-*.tar.gz，base/tools 也没有：容器里没有 git / curl 这些（可选层，ADR-035）"
+    fi
 
 
     _prev_layer=$(active_layer 2>/dev/null || true)
@@ -1807,7 +1948,7 @@ do_bootstrap() {
 
     boot_write ready ready 100 "" "$_ver"
     prune_layers "$_prev_layer"
-    log "bootstrap 完成：node=$_node_ver dsh=$_ver${_ssh_ver:+ ssh=$_ssh_ver}${_bridge_ver:+ bridge=$_bridge_ver}"
+    log "bootstrap 完成：node=$_node_ver dsh=$_ver${_ssh_ver:+ ssh=$_ssh_ver}${_bridge_ver:+ bridge=$_bridge_ver}${_tools_ver:+ tools=$_tools_ver}"
     mark "BOOTSTRAP ok"; return 0
 }
 
@@ -1824,8 +1965,9 @@ do_install() {
         dsh-*.tar.gz)  _kind=dsh ;;
         ssh-*.tar.gz)  _kind=ssh ;;
         bridge-*.tar.gz) _kind=bridge ;;
-        node.json|dsh.json|ssh.json|bridge.json) _kind=json ;;
-        *) log "install: 只接受 node-*.tar.gz / dsh-*.tar.gz / ssh-*.tar.gz / bridge-*.tar.gz / node.json / dsh.json / ssh.json / bridge.json（看的是文件名：$_b）"; mark "INSTALL bad-arg"; return 30 ;;
+        tools-*.tar.gz) _kind=tools ;;
+        node.json|dsh.json|ssh.json|bridge.json|tools.json) _kind=json ;;
+        *) log "install: 只接受 node-*.tar.gz / dsh-*.tar.gz / ssh-*.tar.gz / bridge-*.tar.gz / tools-*.tar.gz / node.json / dsh.json / ssh.json / bridge.json / tools.json（看的是文件名：$_b）"; mark "INSTALL bad-arg"; return 30 ;;
     esac
     # 先拷到临时名，成功了才轮换：cp 失败（空间不够 / 源文件读不了）时 inbox 里的旧件原封不动。
     # 旧实现先 rm 旧 tarball 再 cp，cp 一失败 inbox 就空了。代价是峰值空间 = 旧 + 新。
@@ -1846,6 +1988,7 @@ do_install() {
         dsh)  for _old in "$INBOX_DIR"/dsh-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
         ssh)  for _old in "$INBOX_DIR"/ssh-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
         bridge) for _old in "$INBOX_DIR"/bridge-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
+        tools) for _old in "$INBOX_DIR"/tools-*.tar.gz; do [ "$_old" = "$INBOX_DIR/$_b" ] || rm -f "$_old" 2>/dev/null || true; done ;;
     esac
     if ! mv -f "$_tmp" "$INBOX_DIR/$_b" 2>/dev/null; then
         rm -f "$_tmp" 2>/dev/null || true
@@ -2083,6 +2226,18 @@ do_diag() {
         diag_ev port bad "进程在（pid $(pid_of)）却没有 run/dsh.json"
     else
         diag_ev port na "未运行（没在跑就不算故障）"
+    fi
+
+    # 7) tools 层（可选）→ E-L1C-PKG-001。层装进 base/tools 不等于装进 rootfs：两件事分开报。
+    if ! tools_ok; then
+        diag_ev tools na "未装（可选层：容器里没有 git / curl / pip 这些）"
+    elif tools_applied "$_rf"; then
+        diag_ev tools ok "$(json_field "$TOOLS_DIR/.layer" version)（已装进 rootfs）"
+    elif [ -f "$TOOLS_FAIL_FILE" ]; then
+        diag_add E-L1C-PKG-001
+        diag_ev tools bad "层在，但没装进 rootfs：$(cat "$TOOLS_FAIL_FILE" 2>/dev/null)"
+    else
+        diag_ev tools na "层已就位，还没装进 rootfs（起容器时装）"
     fi
 
     if [ "$DIAG_JSON" = 1 ]; then

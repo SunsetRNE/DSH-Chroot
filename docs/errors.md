@@ -35,6 +35,7 @@
 | `E-L1C-DEV-001` | 容器 /dev 不可信（null 是普通文件 / 没有 ptmx） | verified |
 | `E-L1C-MNT-001` | 只读 bind 其实是 rw（只读重挂没生效） | verified |
 | `E-L1C-MNT-002` | 容器里有壳没登记的宿主挂载（android-bind） | verified |
+| `E-L1C-PKG-001` | tools 层没装进 rootfs（容器里没有 git / curl / pip） | reported |
 | `E-L1C-PTY-001` | PTY 不可用（out of pty devices / pts 目录空） | verified |
 
 ### L2 DSH 本体（装包 / 启动 / 鉴权）
@@ -100,6 +101,16 @@
 - **处置**：chroot-distro android-bind disable 后 chroot-distro unmount <distro>；或在宿主 umount 这些挂载点
 - **易误判**：只看 service.sh 的挂载表会以为只有 6 条
 - **相关**：ADR-016 · ADR-019 · ADR-029
+
+### `E-L1C-PKG-001` tools 层没装进 rootfs（容器里没有 git / curl / pip）
+
+- **症状**：DSH 的插件管理器装 GitHub 来源的插件报 spawn git ENOENT；容器里 git / ssh / curl / pip / adb 都不在
+- **探针**：`cat <DSH_ROOT>/run/tools.failed; tail -20 <DSH_ROOT>/log/tools.log`
+- **期望**：tools.failed 不存在；tools.log 末尾是 tools-install: 完成
+- **根因**：起容器时跑 tools 层的 install.sh 失败：rootfs 不是 Ubuntu 24.04（noble）、层没挂上、依赖闭包不齐（不联网补）、或 dpkg 状态不干净
+- **处置**：看 tools.log 末尾的 apt / dpkg 报错；rootfs 不是 noble 就换 rootfs 或按它重烘一层；dpkg 状态不干净时在容器里 dpkg --configure -a 后重启容器
+- **易误判**：层装进 base/tools 不等于装进 rootfs：status 的 tools 行把两件事分开写
+- **相关**：ADR-035
 
 ### `E-L1C-PTY-001` PTY 不可用（out of pty devices / pts 目录空）
 

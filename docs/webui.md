@@ -33,7 +33,7 @@
 | 3 | 起停控制 | 总览 | 启动 / 停止 / 重启。停止与重启先确认；执行中按钮禁用；结果按退出码给一句话 | `dsh-ctl start` / `stop` / `restart` |
 | 4 | 诊断 | 诊断 | 按需运行：证据（✓ / ✗ / –）→ 命中（症状 / 处置 / 自证 / 期望）→ 签名结论。退出码 0 / 1 / 2 | `dsh-ctl diag --json` |
 | 5 | 日志 | 日志 | 三路：服务日志、审计（`ctl.log`：谁在什么时候调了哪个动词）、DSH 输出。行数 40 / 200 / 1000，页内过滤，复制 | `dsh-ctl logs --tail N`；`tail -n N log/ctl.log`；`tail -n N log/dsh.log` |
-| 6 | 层信息 | 层信息 / 层详情 | node / dsh / ssh / bridge 的版本、sha256、与 `manifest.layers` 的比对；`active` 指针；inbox 里待装的件 | `status --json` 的 `layers` / `active` / `inbox` |
+| 6 | 层信息 | 层信息 / 层详情 | node / dsh / ssh / bridge / tools 的版本、sha256、与 `manifest.layers` 的比对；`active` 指针；inbox 里待装的件 | `status --json` 的 `layers` / `active` / `inbox` |
 | 7 | SSH 授权 | SSH | sshd 状态与监听地址；已授权公钥（类型 + 注释 + base64 末 12 位）；粘贴公钥授权 | `status --json` 的 `ssh`；`dsh-ctl ssh authorize` |
 | 8 | 关于 | 关于 | 模块 id / 版本 / versionCode、baked / floor / node_floor、容器 rootfs、访问模式 | `cat manifest.json` |
 
@@ -179,6 +179,7 @@ rm -f /data/local/dsh/run/tmp/webui-key.<随机>.pub
 | `workspace` | `{exists, host, container}` | |
 | `ssh` | `{state, pid, port, keys}` | `state`：`running` / `stopped` / `missing`；`keys`：`[{type, comment, id}]`，`id` 是 base64 的末 12 位 |
 | `bridge` | `{installed}` | |
+| `tools` | `{installed, version, applied}` | tools 层（ADR-035）。`applied`：rootfs 里的戳与层一致（.deb 已装进 rootfs）；层在、还没装进去时为 `false`，原因看 `run/tools.failed` 与 `log/tools.log` |
 | `layersRw` | bool | 只读挂载失败（`run/layers-rw`） |
 | `foreignMounts` | string[] | rootfs 下壳没登记的挂载点，相对 rootfs（如 `/data`）；空数组 = 没有 |
 | `port` | number \| null | DSH 网页端口 |
@@ -187,7 +188,7 @@ rm -f /data/local/dsh/run/tmp/webui-key.<随机>.pub
 | `bootstrap` | string | `run/bootstrap.json` 的 `state` |
 | `mode` | string | 访问模式 |
 | `active` | string \| `null` | `active` 指针 |
-| `layers` | `[{kind, dir, state, version, sha256, pinned, match}]` | `kind`：`node` / `dsh` / `ssh` / `bridge`；`pinned` 是 `manifest.layers` 里钉的哈希；`match`：`true` / `false` / `null`（未登记）。层缺失时 `version` / `sha256` / `pinned` 都是 `null` |
+| `layers` | `[{kind, dir, state, version, sha256, pinned, match}]` | `kind`：`node` / `dsh` / `ssh` / `bridge` / `tools`；`pinned` 是 `manifest.layers` 里钉的哈希；`match`：`true` / `false` / `null`（未登记）。层缺失时 `version` / `sha256` / `pinned` 都是 `null` |
 | `inbox` | `[{name, size, mtime}]` | inbox 里的文件 |
 
 **缺值一律 `null`**，不拿空串冒充「没有」；页面用 `?? '—'` 显示。
@@ -200,7 +201,7 @@ rm -f /data/local/dsh/run/tmp/webui-key.<随机>.pub
 |---|---|---|
 | `schema` | `1` | 约定版本 |
 | `subject` | `{root, rootfs, runtime}` | 被测对象；`runtime` 与 `status` 的同名字段同形（`{configured, actual, stale}`） |
-| `evidence` | `[{key, mark, text}]` | `mark`：`ok` / `bad` / `na` |
+| `evidence` | `[{key, mark, text}]` | `mark`：`ok` / `bad` / `na`。键依次是 `payload` / `dev/null` / `devpts` / `layers` / `mounts` / `version` / `port` / `tools`（`tools` 是可选层：没装是 `na`，层在但上次装进 rootfs 失败是 `bad` → `E-L1C-PKG-001`） |
 | `hits` | `[{code, layer, status, title, fix, probe, expect}]` | 命中的错误码（`lib/errors.sh` 的字段） |
 | `signatures` | `[{id, verdict, next}]` | 命中的组合签名 |
 | `clean` | bool | 没命中任何已知问题 |

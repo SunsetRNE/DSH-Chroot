@@ -2,6 +2,15 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.6.0.4（未发布）
+
+- **基础工具层 `tools`（可选的第五层 payload）** —— 用户 2026-12-21 定：容器里缺 `git` / `curl` / `ssh` / `pip` / `adb` 这些干活的工具（`git` 缺失还会让 DSH 的插件管理器装不了 GitHub 插件），模块内置一层 Ubuntu 24.04 arm64 的 .deb 装进 rootfs。层里是 `debs/*.deb`（十一个工具 + 依赖闭包，共 64 个包，32.4 MB）、`packages.json`（每个包的版本 / 架构 / sha256 / 大小）与 `install.sh`；inbox 里放 `tools-<ver>.tar.gz` + `tools.json` 再 `dsh-ctl bootstrap` 才会装，没放就什么都不变。见 [ADR-035](docs/decisions.md)。
+- **装进 rootfs 的时机是起容器时** —— 自举只把层装进 `base/tools`（ro 挂到容器 `/opt/dsh/tools`）；挂载完成之后、起 DSH 之前跑一次 `install.sh`：`dpkg --configure -a` → 过滤（rootfs 里已装且版本不低于层里的不带，绝不降级）→ `apt-get install`。幂等靠 rootfs 里的戳 `/etc/dsh-chroot/tools.stamp`（版本 + tarball sha256）。装失败不算 DSH 起不来：记 `run/tools.failed` 与 `log/tools.log`，`status` 的 `tools` 行与 `diag`（`E-L1C-PKG-001`）如实报；rootfs 不是 Ubuntu 24.04（noble）就拒绝。
+- **apt 的四条护栏，索引指空是真机逼出来的** —— 索引指到空目录 / `--no-install-recommends` / `--no-remove` / `--force-confdef` + `--force-confold`。为什么索引要指空：apt 挑下载源时签名过的仓库索引优先，命令行给的本地 .deb（`local-deb`）排在后面；同一个版本两边都有时它会去仓库取 —— 带 `--no-download` 直接报「Unable to fetch some archives」，不带则悄悄联网装了仓库里的同名文件。索引指空后每个包只剩 `local-deb` 一个来源：装的一定是层里钉死的文件，也没有任何能联网的索引（装之前还会查这个目录确实是空的）。
+- **取包与打包** —— `tools/fetch-tools-debs.sh`（Ubuntu 24.04 arm64、root、只下载；`--selftest` 验 URI 行解析与文件名对账）→ `tools/build-tools.py`（逐包与 apt 索引的 SHA256 对账、确定性打包、篡改检测、十种该拒绝的输入）。真机上跑的时候抓到三处脚本自己的错：epoch 包（`libmagic-mgc 1:5.45`）的 archives 文件名与索引 `Filename` 对不上；archives 里已有同名文件时 `--print-uris` 一行都不打（重跑必现）；URI 解析的前缀裁剪写成了 `%%`（该是 `%`），`expected.txt` 里的 URI 全空。三处都修了并进了自测。
+- **真机真装（2026-12-21）** —— 在设备容器里直接跑层里的 `install.sh`：64 个包 16 秒装完（57 个新装 + 7 个升级 `perl-base` / `liblzma5` / `libexpat1` / `python3.12` / `python3.12-minimal` / `libpython3.12-stdlib` / `libpython3.12-minimal`，0 删除），`dpkg --audit` 干净；`git 2.43.0` / `curl 8.5.0` / `OpenSSH 9.6p1` / `pip 24.0` / `adb 1.0.41` / `unzip 6.00` / `zip 3.0` / `xz 5.4.5` / `jq 1.7` / `file 5.45` 都在，`curl` 取 HTTPS 200、`python3 -m venv` 加 pip 正常；再跑一遍 `install.sh` 是「没有要装的包」，容器里的 DSH 进程没受影响。第一次真装**没装上**：`--no-download` 只认 apt 缓存目录里已有的 .deb，层里的 .deb 在缓存目录外，apt 报「Internal Error, Pathname to install is not absolute」。去掉它之后才装成；模拟（`-s`）不跑取包那一步，所以先前的干跑没发现。`tools-1.0.0.tar.gz` 32,353,716 字节，sha256 `e6242f91eb733c3c7d75cbb44442058eaab72e56f03f37ab3f9f697b04599e40`。**模块没刷（走模块自己的自举与起容器流程还没验）、没推送。**
+- **门禁** —— 新增 3 步（tools 层安装脚本单测 dash + mksh 各 15 条、构建器自测 20 项、取包脚本自测）；`test-service` 两端各 245 条、`test-diag` 两端各 31 条、`test-json` 605 条、`test-webui` 56 条、`test-dsh-ctl` 11 条、版本闸门 98 条向量 × 4 个实现、`test-versioning` 36/36、`build-module --selftest` 69/69、payload 构建器自测（五层）、桥接单元测试 32 条 —— 全部通过。
+
 ## v1.5.1.4（未发布）
 
 - **只读层的判定改问内核** —— 真机 2026-12-21：一次探针在容器里做了 `unshare -m` + `mount --bind / /`（挂载传播不变），rootfs 自绑漏回宿主命名空间并叠乘（1→3→7→15 条），壳的 10 个挂点于是各叠了 17 行。旧 `rt_is_ro` 取 `/proc/mounts` 同一挂点的最后一行，而叠层时内核会把新挂载插到旧层下面、再把旧层挪上去，最后一行不是生效层 —— 生效层其实已经是 ro，日志却报「只读挂载失败」、写 `run/layers-rw`、`diag` 报 `E-L1C-MNT-001`。现在直接问内核这个目录能不能写（`test -w`：只读挂载上 `access(W_OK)` 一律 EROFS，root 也一样），不再按行序猜。

@@ -40,6 +40,7 @@ DSH_SHA = "69acec060bb31aa1a0c083de17772e5d3ad9f8755b0249df7b31c72ec5678fdd"
 SSH_SHA = "3333333333333333333333333333333333333333333333333333333333333333"
 BRIDGE_SHA = "4444444444444444444444444444444444444444444444444444444444444444"
 BRIDGE_PIN = "5555555555555555555555555555555555555555555555555555555555555555"  # 与层里的不一样 → match=false
+TOOLS_SHA = "6666666666666666666666666666666666666666666666666666666666666666"
 LAYER = "0.3.0-rc.2"
 TOKEN = "SECRETTOKEN0123456789"
 PORT = 12345
@@ -55,10 +56,10 @@ KEY2_COMMENT = "second-key@host-2"
 FOREIGN = '/mnt/"q"\\外'
 
 STATUS_KEYS = ["schema", "module", "root", "node", "layer", "manifest", "version", "dsh", "runtime",
-               "workspace", "ssh", "bridge", "layersRw", "foreignMounts", "port", "dshJsonStale",
+               "workspace", "ssh", "bridge", "tools", "layersRw", "foreignMounts", "port", "dshJsonStale",
                "startedAt", "bootstrap", "mode", "active", "layers", "inbox"]
 DIAG_KEYS = ["schema", "subject", "evidence", "hits", "signatures", "clean", "note"]
-EVIDENCE_KEYS = ["payload", "dev/null", "devpts", "layers", "mounts", "version", "port"]
+EVIDENCE_KEYS = ["payload", "dev/null", "devpts", "layers", "mounts", "version", "port", "tools"]
 MARK_TEXT = {"ok": "✓", "bad": "✗", "na": "-"}
 
 
@@ -335,11 +336,19 @@ def suite_status_rich(s):
     w(os.path.join(root, "base/bridge/lib/index.mjs"), "//\n")
     for pkg in ("@deepseek-ai/dsh-client-store", "zustand", "immer"):
         w(os.path.join(root, "base/bridge/node_modules", pkg, "package.json"), "{}\n")
+    # tools 层（ADR-035）：层在，rootfs 里的戳与层一致 → 「已装进 rootfs」
+    w(os.path.join(root, "base/tools/.layer"),
+      '{"layer":"tools","version":"1.0.0","sha256":"%s"}\n' % TOOLS_SHA)
+    w(os.path.join(root, "base/tools/packages.json"), '{"schema":1,"packages":[]}\n')
+    w(os.path.join(root, "base/tools/install.sh"), "#!/bin/sh\n", 0o755)
+    w(os.path.join(root, "base/tools/debs/git_2.43.0-1_arm64.deb"), "fake\n")
+    w(os.path.join(root, "rootfs/etc/dsh-chroot/tools.stamp"), "1.0.0 %s\n" % TOOLS_SHA)
     # manifest 给可选层也钉了哈希：ssh 对得上，bridge 对不上
     with open(os.path.join(root, "manifest.json"), encoding="utf-8") as fh:
         manifest = json.load(fh)
     manifest["layers"]["base/ssh"] = SSH_SHA
     manifest["layers"]["base/bridge"] = BRIDGE_PIN
+    manifest["layers"]["base/tools"] = TOOLS_SHA
     w(os.path.join(root, "manifest.json"), json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     # 公钥：注释里有引号 / 反斜杠 / 尖括号 / 制表符 / 连续空格 / 中文；另有一行注释行和空行
     w(os.path.join(root, "ssh/authorized_keys"),
@@ -386,6 +395,8 @@ def suite_status_rich(s):
         {"type": "ssh-rsa", "comment": KEY2_COMMENT, "id": KEY2_B64[-12:]},
     ])
     s.eq("bridge.installed", d["bridge"]["installed"], True)
+    s.eq("tools（层在、戳一致 → 已装进 rootfs）", d["tools"],
+         {"installed": True, "version": "1.0.0", "applied": True})
     s.eq("layersRw", d["layersRw"], True)
     s.eq("foreignMounts（相对 rootfs，带引号与反斜杠）", d["foreignMounts"], [FOREIGN])
     s.eq("port", d["port"], PORT)
@@ -403,6 +414,8 @@ def suite_status_rich(s):
          "pinned": SSH_SHA, "match": True},
         {"kind": "bridge", "dir": "bridge", "state": "ok", "version": "1.0.1", "sha256": BRIDGE_SHA,
          "pinned": BRIDGE_PIN, "match": False},
+        {"kind": "tools", "dir": "tools", "state": "ok", "version": "1.0.0", "sha256": TOOLS_SHA,
+         "pinned": TOOLS_SHA, "match": True},
     ])
     inbox = sorted(d["inbox"], key=lambda f: f["name"])
     s.eq("inbox（文件名带引号 / 空格 / 尖括号 / 中文，size 是字节数）", inbox, [
@@ -426,6 +439,7 @@ def suite_status_rich(s):
         ("workspace", "workspace : %s → /home/workspace" % os.path.join(root, "workspace")),
         ("ssh", "ssh       : stopped（port 22）"),
         ("bridge", "bridge    : 已装"),
+        ("tools", "tools     : 已装（1.0.0；已装进 rootfs）"),
         ("layers", "layers    : rw"),
         ("mounts", "mounts    : ⚠️ rootfs 下有 1 条"),
         ("port", "port      : %d" % PORT),
@@ -456,6 +470,7 @@ def suite_status_edge(s):
         s.eq("workspace.exists", d["workspace"]["exists"], False)
         s.eq("ssh", d["ssh"], {"state": "missing", "pid": None, "port": None, "keys": []})
         s.eq("bridge", d["bridge"], {"installed": False})
+        s.eq("tools", d["tools"], {"installed": False, "version": None, "applied": False})
         s.eq("layersRw", d["layersRw"], False)
         s.eq("foreignMounts", d["foreignMounts"], [])
         s.eq("port", d["port"], None)
@@ -465,7 +480,7 @@ def suite_status_edge(s):
         s.eq("layers（缺的层：版本 / 哈希 / 钉值都是 null）", d["layers"], [
             {"kind": kind, "dir": ("dsh-" if kind == "dsh" else kind), "state": "missing",
              "version": None, "sha256": None, "pinned": None, "match": None}
-            for kind in ("node", "dsh", "ssh", "bridge")])
+            for kind in ("node", "dsh", "ssh", "bridge", "tools")])
         s.eq("inbox", d["inbox"], [])
 
     root = os.path.join(s.tmp, "stale")
@@ -504,7 +519,7 @@ def suite_diag(s):
         s.eq("subject", d["subject"], {"root": root, "rootfs": os.path.join(root, "rootfs"),
                                        "runtime": {"configured": "fake", "actual": "fake", "stale": False}})
         s.eq("evidence 的键与顺序", [e["key"] for e in d["evidence"]],
-             ["payload", "dev/null", "devpts", "layers", "mounts", "version", "port"])
+             ["payload", "dev/null", "devpts", "layers", "mounts", "version", "port", "tools"])
         s.check("没有 bad 证据", all(e["mark"] != "bad" for e in d["evidence"]), repr(d["evidence"]))
         s.eq("hits", d["hits"], [])
         s.eq("signatures", d["signatures"], [])

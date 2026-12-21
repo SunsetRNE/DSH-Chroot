@@ -195,6 +195,49 @@ run_not "不许凭空给签名" 1 "SIG-" D "$T/E"
 X "$T/E"
 
 echo
+echo '== 4b) tools 层：层装进 base/tools 不等于装进 rootfs（ADR-035），四种状态分开报 =='
+mk_tools() { # $1=DSH_ROOT：装一个「层在」的现场（戳与失败记录由调用方决定）
+    mkdir -p "$1/base/tools/debs" "$1/rootfs/etc/dsh-chroot"
+    printf '{"layer":"tools","version":"1.0.0","sha256":"abc"}\n' >"$1/base/tools/.layer"
+    : >"$1/base/tools/packages.json"
+    : >"$1/base/tools/install.sh"
+}
+# (a) 没装层：可选层，证据是 na，不算故障
+mk_good "$T/TL"
+S "$T/TL"
+_out=$(D "$T/TL" 2>&1); _rc=$?
+if [ "$_rc" -eq 0 ] && has "$_out" "tools     : - 未装"; then
+    _ok "没装 tools 层：证据是 na，不算故障"
+else
+    _no "没装 tools 层时不对" "rc=$_rc: $_out"
+fi
+X "$T/TL"
+# (b) 层在、rootfs 里的戳与层一致：已装进 rootfs
+mk_good "$T/TA"; mk_tools "$T/TA"
+printf '1.0.0 abc\n' >"$T/TA/rootfs/etc/dsh-chroot/tools.stamp"
+S "$T/TA"
+run_has "戳与层一致：已装进 rootfs" 0 "tools     : ✓ 1.0.0（已装进 rootfs）" D "$T/TA"
+X "$T/TA"
+# (c) 层在、戳不在、没有失败记录：还没起过容器（起容器时才装），na
+mk_good "$T/TP"; mk_tools "$T/TP"
+S "$T/TP"
+run_has "层在、还没装进 rootfs：na，不算故障" 0 "tools     : - 层已就位" D "$T/TP"
+X "$T/TP"
+# (d) 层在、上次装失败：命中 E-L1C-PKG-001，并带着原因
+mk_good "$T/TF"; mk_tools "$T/TF"
+printf 'install.sh 失败（看 /x/log/tools.log）\n' >"$T/TF/run/tools.failed"
+S "$T/TF"
+run_has "上次装失败：命中 E-L1C-PKG-001" 1 "E-L1C-PKG-001" D "$T/TF"
+run_has "并带着原因" 1 "层在，但没装进 rootfs：install.sh 失败" D "$T/TF"
+X "$T/TF"
+# (e) 戳是别的层的（版本或哈希对不上）：不等于「已装」，按没装报
+mk_good "$T/TW"; mk_tools "$T/TW"
+printf '1.0.0 别的哈希\n' >"$T/TW/rootfs/etc/dsh-chroot/tools.stamp"
+S "$T/TW"
+run_has "戳里的哈希与层对不上：不算已装" 0 "tools     : - 层已就位" D "$T/TW"
+X "$T/TW"
+
+echo
 echo "== 5) diag 必须只读：跑完之后现场一个字节都不能变 =="
 # 5a) 现场齐的：首跑前后比**内容指纹**。只看目录结构测不出「往 service.log 里添一行」。
 #     （旧版这条是「跑两遍比 find」：目录早就建好了、diag 也不写日志，怎么测都过。）

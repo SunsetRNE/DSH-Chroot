@@ -5,11 +5,14 @@
     node 层：node + npm + pnpm          → base/node/          （不随 DSH 版本变）
     dsh  层：dsh 树 + bin wrapper       → base/dsh-<baked>/   （每个 baked 一份）
     ssh  层：dropbear + dropbearkey + sftp-server + 两个 libtom* → base/ssh/（可选层，ADR-033）
+    tools 层：Ubuntu 24.04 arm64 的 .deb 包（git / curl / pip …）+ packages.json + install.sh
+             → base/tools/（可选层，ADR-035；包由 tools/build-tools.py 备好再交给这里打包）
 
 产物（每个层两件套，成对投递）:
     node-<ver>.tar.gz    + node.json
     dsh-<baked>.tar.gz   + dsh.json
     ssh-<ver>.tar.gz     + ssh.json
+    tools-<ver>.tar.gz   + tools.json
 
 为什么清单与归档分开：sha256 不能写进被它哈希的归档里（自指）。
     归档内：<kind>.meta.json（自描述，无 sha256）
@@ -53,6 +56,9 @@ KINDS = {
                "required": ("dsh-bridge", "lib/index.mjs", "lib/dsh-client.mjs", "lib/ws.mjs",
                             "node_modules/@deepseek-ai/dsh-client-store/package.json",
                             "node_modules/zustand/package.json", "node_modules/immer/package.json")},
+    # tools 层（ADR-035）：不是自包含的二进制树，是「钉死版本的 .deb + 清单 + 安装脚本」。
+    # 必需项与壳的 tools_ok 查的四项对应（.layer 由壳自己写，不算）。
+    "tools": {"meta": "tools.meta.json", "required": ("packages.json", "install.sh", "debs")},
 }
 
 
@@ -116,7 +122,7 @@ def build(kind, stage, out_dir, version, epoch=DEFAULT_EPOCH, pnpm=None, compone
             die("node 层必须给 --pnpm（钉死的 pnpm 版本）")
         meta["version"] = version
         meta["pnpm"] = pnpm
-    elif kind in ("ssh", "bridge"):
+    elif kind in ("ssh", "bridge", "tools"):
         if not version:
             die(kind + " 层必须给 --version（这一层的打包版本，如 1.0.0）")
         meta["version"] = version
@@ -229,6 +235,15 @@ def _make_stage(root, kind):
             with open(full, "w") as fh:
                 fh.write("stub\n")
             os.chmod(full, 0o755 if rel == "dsh-bridge" else 0o644)
+    elif kind == "tools":
+        os.makedirs(os.path.join(stage, "debs"))
+        with open(os.path.join(stage, "debs", "stub_1.0_all.deb"), "w") as fh:
+            fh.write("stub\n")
+        with open(os.path.join(stage, "packages.json"), "w") as fh:
+            fh.write('{"schema":1,"packages":[]}\n')
+        with open(os.path.join(stage, "install.sh"), "w") as fh:
+            fh.write("#!/bin/sh\nexit 0\n")
+        os.chmod(os.path.join(stage, "install.sh"), 0o755)
     else:
         os.makedirs(os.path.join(stage, "dsh"))
         with open(os.path.join(stage, "dsh", "package.json"), "w") as fh:
@@ -241,7 +256,8 @@ def selftest():
     tmp = tempfile.mkdtemp(prefix="payload-selftest.")
     ok = True
     try:
-        for kind, version in (("node", "24.21.0"), ("dsh", "0.2.0-rc.2"), ("ssh", "1.0.0"), ("bridge", "1.0.0")):
+        for kind, version in (("node", "24.21.0"), ("dsh", "0.2.0-rc.2"), ("ssh", "1.0.0"),
+                              ("bridge", "1.0.0"), ("tools", "1.0.0")):
             stage = _make_stage(tmp, kind)
             o1, o2 = os.path.join(tmp, "o1-" + kind), os.path.join(tmp, "o2-" + kind)
             t1, m1, d1, _ = build(kind, stage, o1, version, pnpm="11.28.5")
@@ -257,7 +273,7 @@ def selftest():
                 print("FAIL 篡改后的包竟然通过了校验（%s）" % kind)
                 ok = False
         if ok:
-            print("自测通过：四层各自确定性构建 + 校验 + 篡改检测")
+            print("自测通过：五层各自确定性构建 + 校验 + 篡改检测")
         return 0 if ok else 1
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -294,7 +310,7 @@ def main(argv):
         if not args.pnpm:
             die("node 层必须给 --pnpm（钉死的 pnpm 版本）")
         version = args.version
-    elif args.kind in ("ssh", "bridge"):
+    elif args.kind in ("ssh", "bridge", "tools"):
         if not args.version:
             die(args.kind + " 层必须给 --version（这一层的打包版本，如 1.0.0）")
         version = args.version

@@ -753,7 +753,165 @@ fi
 rm -rf "$T17" "$PKG17" "$PKG17B" 2>/dev/null || true
 
 echo
-echo "== 6.5) 幂等靠对账，不靠「一旦 ready 就永远回 10」"
+echo "== 6.5) tools 层（ADR-035）：同一套校验链、同一套复用规矩、同样能单独装；装进 rootfs 是起容器时的事 =="
+T18=$(mktemp -d /tmp/dsh-toolsboot.XXXXXX)
+PKG18=$(mktemp -d /tmp/dsh-toolspkg.XXXXXX)
+PKG18B=$(mktemp -d /tmp/dsh-toolspkgb.XXXXXX)
+PKG18C=$(mktemp -d /tmp/dsh-toolspkgc.XXXXXX)
+tools_layer() { # $1=outdir $2=版本 $3=多余文件的内容（用来换一个哈希）
+    _tl=$(mktemp -d)
+    mkdir -p "$_tl/debs"
+    printf 'fake deb\n' >"$_tl/debs/git_2.43.0-1_arm64.deb"
+    printf '{"schema":1,"packages":[]}\n' >"$_tl/packages.json"
+    printf '#!/bin/sh\nexit 0\n' >"$_tl/install.sh"; chmod +x "$_tl/install.sh"
+    [ -n "$3" ] && printf '%s\n' "$3" >"$_tl/EXTRA"
+    printf '{"schema":1,"layer":"tools","created_at":1704067200,"version":"%s"}\n' "$2" >"$_tl/tools.meta.json"
+    (cd "$_tl" && tar -czf "$1/tools-$2.tar.gz" .)
+    printf '{"schema":1,"layer":"tools","version":"%s","sha256":"%s"}\n' "$2" "$(sha256sum "$1/tools-$2.tar.gz" | cut -d' ' -f1)" >"$1/tools.json"
+    rm -rf "$_tl"
+}
+_tools_sha_of() { sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p' "$T18/base/tools/.layer" 2>/dev/null; }
+_tools_ver_of() { sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$T18/base/tools/.layer" 2>/dev/null; }
+TB() { DSH_ROOT="$T18" sh "$SVC" bootstrap --offline 2>&1; }
+TI() { DSH_ROOT="$T18" sh "$SVC" install "$1" >/dev/null 2>&1; }
+tools_layer "$PKG18" 1.0.0 ""; tools_layer "$PKG18B" 1.0.0 "另一个内容"; tools_layer "$PKG18C" 1.0.0 "第三个内容"
+make_layer node 24.19.0 "$PKG18"; make_layer dsh 0.2.0-rc.2 "$PKG18"
+for _f in node-24.19.0.tar.gz node.json dsh-0.2.0-rc.2.tar.gz dsh.json; do TI "$PKG18/$_f"; done
+# (a) 没有 tools 层：照常自举成功，明说容器里没有 git / curl 这些
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q '容器里没有 git / curl 这些' && [ ! -e "$T18/base/tools" ]; then
+    _ok "inbox 里没有 tools 层：bootstrap 照样 0，base/tools 不建"
+else
+    _no "没有 tools 层时自举不对" "rc=$_rc: $_out"
+fi
+# (b) install 只认文件名：tools-*.tar.gz 与 tools.json 收，tools.tar.gz（没有版本段）拒
+cp "$PKG18/tools-1.0.0.tar.gz" "$PKG18/tools.tar.gz"
+TI "$PKG18/tools.tar.gz"; _irc=$?
+if [ "$_irc" -eq 30 ] && [ ! -e "$T18/inbox/tools.tar.gz" ]; then
+    _ok "install：tools.tar.gz（没有 -<版本> 段）→ 30，inbox 不收"
+else
+    _no "install 收了不该收的 tools.tar.gz" "rc=$_irc"
+fi
+# (c) 投递 tools 层（tarball + 旁挂清单）：装上，.layer 记版本与 sha256，并明说装进 rootfs 是起容器时的事
+TI "$PKG18/tools-1.0.0.tar.gz"; _irc=$?
+TI "$PKG18/tools.json"
+_sha_a=$(sha256sum "$PKG18/tools-1.0.0.tar.gz" | cut -d' ' -f1)
+_out=$(TB); _rc=$?
+if [ "$_irc" -eq 0 ] && [ "$_rc" -eq 0 ] && [ -f "$T18/base/tools/debs/git_2.43.0-1_arm64.deb" ] \
+   && [ -x "$T18/base/tools/install.sh" ] && [ -f "$T18/base/tools/packages.json" ] \
+   && [ "$(_tools_sha_of)" = "$_sha_a" ] && [ "$(_tools_ver_of)" = "1.0.0" ] \
+   && printf '%s' "$_out" | grep -q 'tools=1.0.0' \
+   && printf '%s' "$_out" | grep -q '装进 rootfs 在起容器时做'; then
+    _ok "投递 tools 层后：装进 base/tools，.layer 记版本与 sha256，并明说装进 rootfs 是起容器时的事"
+else
+    _no "tools 层没装上" "rc=$_rc: $_out"
+fi
+# (d) 再自举：already-ready（10）
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 10 ]; then _ok "再自举：already-ready（10）"; else _no "再自举不是 10" "rc=$_rc: $_out"; fi
+# (e) 同版本、不同哈希：重装（.layer 换成新哈希，层里是新内容）
+TI "$PKG18B/tools-1.0.0.tar.gz"; TI "$PKG18B/tools.json"
+_sha_b=$(sha256sum "$PKG18B/tools-1.0.0.tar.gz" | cut -d' ' -f1)
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$_sha_b" != "$_sha_a" ] && [ "$(_tools_sha_of)" = "$_sha_b" ] && [ -f "$T18/base/tools/EXTRA" ]; then
+    _ok "同版本、不同哈希：重装（.layer 换成新哈希，层里是新内容）"
+else
+    _no "同版本不同哈希没重装" "rc=$_rc: $_out"
+fi
+# (f) 旁挂清单的 sha256 对不上 → 30，已装层没动
+TI "$PKG18C/tools-1.0.0.tar.gz"
+sed 's/"sha256":"[0-9a-f]*"/"sha256":"0000"/' "$PKG18C/tools.json" >"$T18/inbox/tools.json"
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 30 ] && printf '%s' "$_out" | grep -q 'tools 层校验失败' && [ "$(_tools_sha_of)" = "$_sha_b" ]; then
+    _ok "tools 旁挂清单的 sha256 对不上 → 30，已装层没动"
+else
+    _no "tools 旁挂清单对不上却没拒" "rc=$_rc: $_out"
+fi
+# (g) 旁挂清单修好后再自举：装回 C
+TI "$PKG18C/tools.json"
+_sha_c=$(sha256sum "$PKG18C/tools-1.0.0.tar.gz" | cut -d' ' -f1)
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$(_tools_sha_of)" = "$_sha_c" ]; then
+    _ok "旁挂清单修好后再自举：装上新的 tools 层（0）"
+else
+    _no "旁挂清单修好后没装上" "rc=$_rc: $_out"
+fi
+# (h) manifest.layers 写了 base/tools：对不上 → 30；对得上 → 0 并明说一致；没写 → 跳过并明说。
+#     清单比对只在「要装 / 要换」时发生，所以 inbox 里先放一份与已装不同的层（此刻已装的是 C）。
+TI "$PKG18B/tools-1.0.0.tar.gz"; TI "$PKG18B/tools.json"
+printf '{"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2","layers":{"base/tools":"deadbeef"}}\n' >"$T18/manifest.json"
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 30 ] && printf '%s' "$_out" | grep -q 'tools 层与 manifest.layers 不符' && [ "$(_tools_sha_of)" = "$_sha_c" ]; then
+    _ok "manifest.layers 的 base/tools 对不上 → 30，已装层没动"
+else
+    _no "manifest.layers 的 base/tools 对不上却没拒" "rc=$_rc: $_out"
+fi
+printf '{"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2","layers":{"base/tools":"%s"}}\n' "$_sha_b" >"$T18/manifest.json"
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q 'tools 层 sha256 与 manifest.layers 一致' && [ "$(_tools_sha_of)" = "$_sha_b" ]; then
+    _ok "manifest.layers 的 base/tools 对得上 → 0，装上并明说一致"
+else
+    _no "manifest.layers 的 base/tools 对得上却没通过" "rc=$_rc: $_out"
+fi
+TI "$PKG18C/tools-1.0.0.tar.gz"; TI "$PKG18C/tools.json"
+printf '{"schema":1,"baked":"0.2.0-rc.2","baked_seq":1,"floor":"0.2.0-rc.2","layers":{"base/node":"x"}}\n' >"$T18/manifest.json"
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 0 ] && printf '%s' "$_out" | grep -q '没有 base/tools' && [ "$(_tools_sha_of)" = "$_sha_c" ]; then
+    _ok "manifest.layers 里没有 base/tools：跳过比对并明说，tools 层照装"
+else
+    _no "manifest.layers 没有 base/tools 时不对" "rc=$_rc: $_out"
+fi
+# (i) 装完把 tarball 拿走（省空间）：已装 tools 层保留
+rm -f "$T18/inbox/tools-1.0.0.tar.gz"
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 10 ] && [ -f "$T18/base/tools/packages.json" ]; then
+    _ok "inbox 里没有 tools tarball：已装层保留，仍是 already-ready"
+else
+    _no "inbox 没有 tools tarball 时不对" "rc=$_rc: $_out"
+fi
+# (j) 只剩 tools 层（node / dsh 的 tarball 装完就删了）：node / dsh 一律不动，tools 层单独装；旧层不留
+rm -f "$T18/inbox"/node-*.tar.gz "$T18/inbox"/dsh-*.tar.gz
+TI "$PKG18B/tools-1.0.0.tar.gz"; TI "$PKG18B/tools.json"
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$(_tools_sha_of)" = "$_sha_b" ] && [ "$(cat "$T18/base/tools/EXTRA" 2>/dev/null)" = "另一个内容" ] \
+   && [ "$(cat "$T18/active" 2>/dev/null)" = "0.2.0-rc.2" ] && [ -f "$T18/base/node/.layer" ] \
+   && printf '%s' "$_out" | grep -q '只装了可选层' && printf '%s' "$_out" | grep -q 'tools=1.0.0'; then
+    _ok "inbox 里只有 tools 层：只装 tools 层（0），node / dsh 两层没动"
+else
+    _no "inbox 里只有 tools 层时不对" "rc=$_rc: $_out"
+fi
+if [ ! -e "$T18/base/tools.old" ]; then
+    _ok "只有可选层那条链换层后：旧层 base/tools.old 不留"
+else
+    _no "换层后旧层还在" "$(ls -ld "$T18/base/tools.old" 2>&1)"
+fi
+# (k) 再自举：tools 层与 inbox 一致、node / dsh 不在 inbox → 10
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 10 ]; then _ok "只有 tools 层且已一致：already-ready（10）"; else _no "只有 tools 层且已一致时不是 10" "rc=$_rc: $_out"; fi
+# (l) 只有 tools 层、旁挂清单对不上 → 30；已装层与 bootstrap.json（node / dsh 的状态）都不动
+TI "$PKG18/tools-1.0.0.tar.gz"
+sed 's/"sha256":"[0-9a-f]*"/"sha256":"0000"/' "$PKG18/tools.json" >"$T18/inbox/tools.json"
+_keep=$(cat "$T18/run/bootstrap.json" 2>/dev/null)
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 30 ] && [ "$(_tools_sha_of)" = "$_sha_b" ] \
+   && [ "$(cat "$T18/run/bootstrap.json" 2>/dev/null)" = "$_keep" ]; then
+    _ok "只有 tools 层、旁挂清单对不上 → 30；已装层与 bootstrap.json 都没动"
+else
+    _no "只有 tools 层时旁挂清单对不上却没拒" "rc=$_rc: $_out"
+fi
+# (m) 没就绪（bootstrap.json 不在）+ 只有 tools 层 → 30 payload-missing（tools 层不能顶替 node / dsh）
+TI "$PKG18/tools.json"
+rm -f "$T18/run/bootstrap.json"
+_out=$(TB); _rc=$?
+if [ "$_rc" -eq 30 ] && printf '%s' "$_out" | grep -q 'payload-missing' && [ "$(_tools_sha_of)" = "$_sha_b" ]; then
+    _ok "没就绪 + 只有 tools 层：payload-missing（30），tools 层不顶替 node / dsh"
+else
+    _no "没就绪 + 只有 tools 层时不对" "rc=$_rc: $_out"
+fi
+rm -rf "$T18" "$PKG18" "$PKG18B" "$PKG18C" 2>/dev/null || true
+
+echo
+echo "== 6.6) 幂等靠对账，不靠「一旦 ready 就永远回 10」"
 run_has "inbox 没变 -> 10" 10 "already ready" SVC_RUN bootstrap --offline
 # 装完删 tarball 省空间：已装层保留，不算缺件
 rm -f "$T/inbox"/node-*.tar.gz "$T/inbox"/dsh-*.tar.gz
@@ -1335,9 +1493,10 @@ sed -n '/^rt_prepare_dirs()/,/^}/p;/^rt_workspace_patch()/,/^}/p;/^rt_foreign_mo
     DSH_ROOT="$T8/root"; DSH_HOME_HOST="$T8/root/data/.dsh"; DSH_WS_HOST="$T8/root/workspace"
     RT_ROOT=/opt/dsh; RT_NODE=$RT_ROOT/node; RT_DSH=$RT_ROOT/current; RT_HOME_IN=/root/.dsh
     RT_WS_IN=/home/workspace; RT_WS_PATCH=/etc/dsh-chroot/workspace.patch.yml
-    RT_SSH=$RT_ROOT/ssh; RT_SSH_STATE_IN=/root/.ssh; RT_BRIDGE=$RT_ROOT/bridge
+    RT_SSH=$RT_ROOT/ssh; RT_SSH_STATE_IN=/root/.ssh; RT_BRIDGE=$RT_ROOT/bridge; RT_TOOLS=$RT_ROOT/tools
     ssh_ok() { return 1; }
     bridge_ok() { return 1; }
+    tools_ok() { return 1; }
     . "$T8/ws.sh"
 
     # (a) rootfs 里没有 /home：壳建出来的 /home 钉 755，挂载点 700，宿主 workspace 700
@@ -1604,15 +1763,17 @@ sed -n '/^rt_prepare_dirs()/,/^}/p;/^rt_runtime_opts()/,/^}/p;/^json_field()/,/^
     SSH_STATE_DIR="$T13/root/ssh"
     RT_ROOT=/opt/dsh; RT_NODE=$RT_ROOT/node; RT_DSH=$RT_ROOT/current; RT_HOME_IN=/root/.dsh
     RT_WS_IN=/home/workspace; RT_SSH=$RT_ROOT/ssh; RT_SSH_STATE_IN=/root/.ssh
-    RT_BRIDGE=$RT_ROOT/bridge; RT_DSN_DIR=/run/dsh-chroot
+    RT_BRIDGE=$RT_ROOT/bridge; RT_DSN_DIR=/run/dsh-chroot; RT_TOOLS=$RT_ROOT/tools
     . "$T13/wire.sh"
-    # (a) 没装 ssh / bridge 层：什么都不建
+    # (a) 没装 ssh / bridge / tools 层：什么都不建
     ssh_ok() { return 1; }
     bridge_ok() { return 1; }
+    tools_ok() { return 1; }
     rt_prepare_dirs "$T13/rf-none"
     if [ ! -e "$T13/root/ssh" ] && [ ! -e "$T13/rf-none$RT_SSH" ] && [ ! -e "$T13/rf-none$RT_SSH_STATE_IN" ] \
-       && [ ! -e "$T13/rf-none$RT_BRIDGE" ] && [ ! -e "$T13/rf-none$RT_DSN_DIR" ]; then
-        _ok "没装 ssh / bridge 层：模块域的 ssh 状态、两个挂载点、桥接挂载点与连接信息目录都不建"
+       && [ ! -e "$T13/rf-none$RT_BRIDGE" ] && [ ! -e "$T13/rf-none$RT_DSN_DIR" ] \
+       && [ ! -e "$T13/rf-none$RT_TOOLS" ]; then
+        _ok "没装 ssh / bridge / tools 层：模块域的 ssh 状态、两个挂载点、桥接挂载点与连接信息目录、tools 挂载点都不建"
     else
         _no "没装可选层却建了东西" "$(find "$T13/root/ssh" "$T13/rf-none" 2>/dev/null | tr '\n' ' ')"
     fi

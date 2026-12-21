@@ -115,6 +115,23 @@ jobs:
       - name: payload 构建器自测
         run: python3 tools/build-payload.py --selftest
 
+      # tools 层（ADR-035）：安装脚本用桩 dpkg / apt 测（过滤不降级、apt 的护栏、失败不报完成）；
+      # 打包器用假 .deb 测（确定性、逐包对账、篡改检测、该拒绝的输入）
+      - name: tools 层安装脚本单测（dash + mksh）
+        run: |
+          dash tools/test-tools-install.sh
+          mksh tools/test-tools-install.sh
+
+      - name: tools 层构建器自测
+        run: python3 tools/build-tools.py --selftest
+
+      # 取包脚本本身在真机上跑（要 apt + root + arm64），门禁里只验它的对账函数：
+      # apt 的 archives 文件名带 epoch（1%3a…），索引的 Filename 不带
+      - name: tools 层取包脚本自测（dash + mksh）
+        run: |
+          dash tools/fetch-tools-debs.sh --selftest
+          mksh tools/fetch-tools-debs.sh --selftest
+
       # 桥接层（ADR-034）：最小 WebSocket 客户端、浏览器包装载器垫片、按行 JSON-RPC 分派与重连。
       # 桩包与假 dsh-client 都在临时目录里现造，不装真包、不联网、不起容器
       - name: 桥接单元测试

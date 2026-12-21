@@ -1842,3 +1842,56 @@ ADR-009（只读版本层）· ADR-024（payload 交付）· ADR-029（挂载表
 ### 相关
 
 ADR-033（ssh 层、通道）· ADR-009（只读版本层）· ADR-024（payload 交付）· [bridge.md](./bridge.md) · [payload.md](./payload.md) · [guide §10](./guide.md)。
+
+## ADR-035 基础工具：容器里缺 git / ssh / curl / pip / adb，用 .deb 包层装进 rootfs（可选层 tools）  ← **本次决定**
+
+- **背景**：2026-12-21 真机只读核查「模块内置默认工具」：DSH 的 standard 预设 33 个模型可见工具全部注册（取自当天会话的 `request/header`），缺的不是工具本身，是它们依赖的东西。容器（chroot-distro 的精简 Ubuntu 24.04 rootfs）里没有 `git`、`ssh` 客户端、`curl`、`pip`、`adb`：
+  - `plugin_manager` 装 GitHub 来源的插件直接失败（`spawn git ENOENT`；2026-12-21 02:08 装 `DSH-Parallax` 的日志）；`dsh-workspace-changes`（网页里的改动文件卡片）也 spawn `git`。
+  - 自带的 ripgrep（`@vscode/ripgrep-linux-arm64` 15.0.0）正常，`glob` / `grep` 不受影响。
+  - 用户 2026-12-21 定的基础工具集：`bash git ssh curl python3 pip node npm adb`（容器已有 bash / python3 / node / npm），另加 `unzip zip xz jq file`；形态选「.deb 包层、装进 rootfs」。
+
+### 决定 A：tools 是可选层，内容是钉死版本的 .deb，不是自包含的二进制树
+
+- 与 ssh / bridge 同一套可选层机制：`tools-<ver>.tar.gz` + `tools.json`，走同一条校验链（旁挂清单 sha256 → 归档内 meta 对账 → 版本号合法 → `manifest.layers` 有 `base/tools` 就比、没有就跳过并明说），装到 `base/tools/`；inbox 里没有它时 bootstrap 照常成功。
+- 层里是 `debs/*.deb`（Ubuntu 24.04 arm64，apt `--no-install-recommends` 解出的完整依赖闭包）+ `packages.json`（每个包的版本 / 架构 / sha256 / 大小）+ `install.sh`。
+- 为什么不做成 ssh / bridge 那样的自包含层：这十一个包拖着 53 个依赖，其中 7 个是 rootfs 里已有的基础包（python3.12、perl-base、libexpat1、liblzma5 等）的新版；git 的 perl 脚本写死 `#!/usr/bin/perl`，pip 要装进 rootfs 的 python3.12。自包含就得给每个工具配包装脚本（`LD_LIBRARY_PATH` / `PYTHONPATH` / `PERL5LIB`），脆且难测。
+
+### 决定 B：装进 rootfs 的时机是「起容器时」，不是自举时
+
+- 层挂到容器 `/opt/dsh/tools`（ro）；`rt_real_start` 在挂载完成之后、起 DSH 之前跑一次层里的 `install.sh`。
+- 幂等靠 rootfs 里的戳 `/etc/dsh-chroot/tools.stamp`（`<版本> <tarball sha256>`）：与当前层一致就跳过。戳在 rootfs 里，重装 rootfs 后自然会重装。
+- 为什么不在自举时装：dpkg 要可信的 `/dev`（rootfs 的 `/dev/null` 是普通文件），而 `/dev` 是起容器时才重建的。
+- 装失败**不算 DSH 起不来**：记一行日志 + `run/tools.failed`，DSH 照常起；`status` / `diag` 如实报（`E-L1C-PKG-001`）。层挂不上也只记一行。
+
+### 决定 C：安装命令与四条护栏
+
+- `dpkg --configure -a`（上次被打断的收尾）→ 过滤（rootfs 里已装、且版本不低于层里的包不带，**绝不降级**）→ `apt-get install -y --no-install-recommends --no-remove`，且把索引目录指到一个空目录（`-o Dir::State::lists=/var/cache/dsh-chroot-tools/lists`）。
+- **索引指到空目录**（「不联网」靠的是这一条）：apt 挑下载源时，签名过的仓库索引优先，命令行给的本地 .deb（`local-deb`，没签名）排在后面 —— 同一个版本两边都有时它会去仓库取：带 `--no-download` 就报「Unable to fetch some archives」，不带则悄悄联网装了仓库里的同名文件。2026-12-21 真机干跑撞到的就是前者（容器里有最新的索引，层里 64 个包全在索引里）。索引指空后每个包只剩 `local-deb` 一个来源：装的一定是层里钉死的文件，也没有任何能联网的索引；`install.sh` 装之前还会查这个目录确实是空的（只许有 `lock` / `partial` / `auxfiles`），不是就拒绝装。闭包是按这个 rootfs 解出来的，真缺依赖时 apt 在动手之前就整体失败。
+- **不用 `--no-download`**：它只认 apt 缓存目录（`/var/cache/apt/archives`）里已有的 .deb。层里的 .deb 在 `/opt/dsh/tools/debs`，apt 在装之前把待取项全清掉，到真装时按缓存里的名字重新排，路径成了相对名 —— 2026-12-21 真装时报「Internal Error, Pathname to install is not absolute」（一个包都没装上）。模拟（`-s`）不跑取包这一步，所以干跑没发现；之后干跑改用 `--download-only`（跑到取包为止）。
+- `--no-install-recommends`：层是按「不要推荐」解出来的，别在这一步把推荐拉进来；`--no-remove`：哪一步要删包就失败，不替用户删 rootfs 里的东西；`--force-confdef` / `--force-confold`：配置文件有冲突时保留现有的。
+- rootfs 不是 Ubuntu 24.04（`/usr/lib/os-release` 的 `ID=ubuntu` + `VERSION_CODENAME=noble`）就拒绝，不装。
+- 版本钉死：每个 .deb 的 sha256 记在 `packages.json`，并与 apt 索引里的 SHA256 对过账才许打包（`tools/fetch-tools-debs.sh` 取包并留 `expected.txt`，`tools/build-tools.py --expected` 逐个核）；层整体再由 `tools.json`（与 `manifest.layers` 的 `base/tools`，写了的话）的 sha256 锚住。
+
+### 决定 D：现在不做的
+
+- 不做卸载：没有 `purge` 动词；装进 rootfs 的包留在 rootfs 里，模块卸载也不动它们。
+- 不动 PEP 668：Ubuntu 24.04 的 python3 带 `EXTERNALLY-MANAGED`，`pip install` 要用 venv（层里带了 `python3-venv`）或 `--break-system-packages`，壳不改这个文件。
+- 不替用户配 adb 的通道：`adb` 装进容器只是客户端；要在手机本机连上，得用户自己开「无线调试」并配对一次。
+- 不把 zstd 之类「项目明确不用」的工具塞进来（ADR-013 决定 C）；不碰 `tools/bake.sh`（这一层与 DSH 基线无关，按需单独重烘）。
+
+### 代价（明码标价）
+
+1. 动 rootfs：装 57 个新包、升级 7 个基础包（2026-12-21 在设备容器里实测：64 个包，解压后多占约 121 MB）。rootfs 归 chroot-distro 管，模块从此对它的内容负责一小块。
+2. 体积：.deb 一份在 `base/tools`，解压后的一份在 rootfs（数字以 `packages.json` 与 [payload.md](./payload.md) §4 为准）。
+3. 首次起容器会多花时间（dpkg 解包配置）：2026-12-21 真机实测 64 个包 16 秒；之后每次起只比戳。
+4. rootfs 里同名包比层里新（用户自己在容器里 `apt upgrade` 过）时，过滤会跳过它们；若因此有包的精确版本依赖对不上，apt 整体失败、这一层不生效 —— 按当时的源重烘一层即可。
+
+### 重审触发
+
+- 要加 / 减 / 升级这一层里的工具 → 重烘一层（新版本号），壳按戳重装；
+- rootfs 换成别的发行版 → 拒绝安装是对的，按新发行版另烘一层；
+- DSH 自己的插件管理器不再依赖 git → 可以把 git 从层里拿掉。
+
+### 相关
+
+ADR-033（ssh 层、同一套可选层机制）· ADR-034（bridge 层）· ADR-024（payload 交付）· ADR-013（壳的契约：默认离线、幂等）· ADR-030（diag 的报错表）· [payload.md](./payload.md) · [errors.md](./errors.md)。

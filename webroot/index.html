@@ -316,13 +316,13 @@ const PAGES = {
   status: { title: '状态', sub: 'dsh-ctl status --json' },
   diag: { title: '诊断', sub: 'dsh-ctl diag --json' },
   logs: { title: '日志', sub: '服务 · 审计 · DSH 输出' },
-  layers: { title: '层信息', sub: 'node · dsh · ssh · bridge' },
+  layers: { title: '层信息', sub: 'node · dsh · ssh · bridge · tools' },
   layer: { title: '层详情', sub: '' },
   ssh: { title: 'SSH', sub: '仅密钥 · 127.0.0.1' },
   about: { title: '关于', sub: '模块与版本' },
 };
 const TOP = ['home', 'status', 'diag', 'logs', 'layers', 'ssh', 'about'];
-const LAYER_NAME = { node: 'Node', dsh: 'DSH', ssh: 'SSH', bridge: '桥接' };
+const LAYER_NAME = { node: 'Node', dsh: 'DSH', ssh: 'SSH', bridge: '桥接', tools: '工具' };
 const VERB = { start: '启动', stop: '停止', restart: '重启' };
 const EXIT = { 0: '成功', 10: '已是当前状态', 20: '停止失败，还有进程在', 30: 'payload 缺失或校验失败', 40: '换层失败', 50: '版本闸门拒绝启动', 60: '运行时未就绪（容器起不来）' };
 const LOG_TABS = { service: '服务', ctl: '审计', dsh: 'DSH 输出' };
@@ -438,6 +438,7 @@ const verdictHtml = (s) => (s.version.kind ? mk('na', '判不了') : s.version.v
 const dshVersion = (s) => s.version.installed || s.layer.name || '—';
 function sshText(s) { const h = s.ssh; return h.state === 'running' ? `运行中 · pid ${num(h.pid)} · 127.0.0.1:${num(h.port)} · 仅密钥` : h.state === 'stopped' ? `已停止 · 端口 ${num(h.port)}` : h.state === 'missing' ? '未装（可选层）' : '—'; }
 const bridgeText = (s) => (s.bridge.installed ? '已装 · ssh root@127.0.0.1 dsh-bridge' : '未装（可选层）');
+const toolsText = (s) => (!s.tools.installed ? '未装（可选层）' : `已装 · ${s.tools.version || '?'} · ` + (s.tools.applied ? '已装进 rootfs' : '还没装进 rootfs（起容器时装）'));
 function warnings(s) {
   const w = [], v = s.version;
   if (v.kind) w.push({ tone: 'error', title: '版本闸门判不了', text: `${v.kind}：读不到 manifest 或闸门库，start 会拒绝启动。` });
@@ -456,13 +457,13 @@ function viewHome() {
   const desc = running ? `${dot('ok')}运行中 · 已运行 ${ago || '—'}` : `${dot('')}已停止 · DSH 网页、SSH 与桥接都没在跑`;
   const diagText = state.diag ? (state.diag.clean ? `${dot('ok')}没发现已知故障` : `${dot('bad')}命中 ${state.diag.hits.length} 条`) + sub(`运行于 ${stamp(state.diagAt).slice(11, 16)}`) : '还没运行';
   const opt = (st) => (st === 'ok' || st === 'running' ? mk('ok', '✓') : st === 'missing' ? mk('na', '未装') : st === 'stopped' ? mk('na', '停') : mk('bad', '✗'));
-  const ready = (s.node.state === 'ok' ? 1 : 0) + (s.layer.state === 'ok' ? 1 : 0) + (ssh.state === 'missing' ? 0 : 1) + (s.bridge.installed ? 1 : 0);
+  const ready = (s.node.state === 'ok' ? 1 : 0) + (s.layer.state === 'ok' ? 1 : 0) + (ssh.state === 'missing' ? 0 : 1) + (s.bridge.installed ? 1 : 0) + (s.tools.installed ? 1 : 0);
   const list = [
     row('运行', (running ? `${dot('ok')}运行中` : `${dot('')}已停止`) + sub(running ? `pid ${num(s.dsh.pid)} · 端口 ${num(s.port)}` : s.dshJsonStale ? 'run/dsh.json 是旧记录' : '容器没在跑'), { go: 'status', flash: 'dsh' }),
     row('版本', verdictHtml(s) + sub(`DSH ${esc(dshVersion(s))} · Node ${esc(s.version.node || '—')}`), { go: 'status', flash: 'version' }),
     row('诊断', diagText, { go: 'diag' }),
     row('日志', '<span class="hint">服务 · 审计 · DSH 输出</span>', { go: 'logs' }),
-    row('层', `${ready} 层就绪` + sub(`node ${opt(s.node.state)} · ssh ${opt(ssh.state)} · bridge ${opt(s.bridge.installed ? 'ok' : 'missing')}`), { go: 'layers' }),
+    row('层', `${ready} 层就绪` + sub(`node ${opt(s.node.state)} · ssh ${opt(ssh.state)} · bridge ${opt(s.bridge.installed ? 'ok' : 'missing')} · tools ${s.tools.installed ? (s.tools.applied ? '✓' : '待装') : '未装'}`), { go: 'layers' }),
     row('SSH', (ssh.state === 'running' ? `${dot('ok')}运行中` : ssh.state === 'stopped' ? `${dot('')}已停止` : `${dot('warn')}未装`) + sub(ssh.state === 'running' ? `127.0.0.1:${num(ssh.port)} · 仅密钥 · ${(ssh.keys || []).length} 把公钥` : ssh.state === 'missing' ? '可选层，没装' : '没在跑'), { go: 'ssh' }),
     row('工作区', (s.workspace.exists ? '已挂载' : '未建') + sub(s.workspace.exists ? `容器里 ${esc(s.workspace.container)}` : '起容器时创建'), { go: 'status', flash: 'workspace' }),
     row('关于', `${esc(mo.version)} (${esc(mo.versionCode)})`, { go: 'about' }),
@@ -496,7 +497,8 @@ function viewStatus() {
     + card('可选层', rows([
       row('SSH', esc(sshText(s)), { go: 'ssh', ...hot('ssh') }),
       row('桥接', esc(bridgeText(s)), hot('bridge')),
-    ]), '两个都是可选层：inbox 里没有就不装，不影响 DSH 本身。')
+      row('工具', esc(toolsText(s)), hot('tools')),
+    ]), '三个都是可选层：inbox 里没有就不装，不影响 DSH 本身。')
     + card('目录', rows([
       row('模块域', esc(s.root)),
       row('工作区', s.workspace.exists ? `${esc(s.workspace.host)} → ${esc(s.workspace.container)}` : '未建（起容器时创建）', hot('workspace')),
@@ -552,7 +554,7 @@ function layerState(l) { return l.state !== 'ok' ? mk('bad', '缺失') : l.match
 function viewLayers() {
   const s = state.status;
   if (!s) return statusFail('层信息');
-  return head('层信息', state.loading ? '读取中…' : 'node 与 dsh 是本体；ssh 与 bridge 是可选层')
+  return head('层信息', state.loading ? '读取中…' : 'node 与 dsh 是本体；ssh、bridge 与 tools 是可选层')
     + card('已装', rows(s.layers.map((l) => row(LAYER_NAME[l.kind] || l.kind, `${l.state === 'ok' ? esc(l.version || '?') : '未就绪'} · ${layerState(l)}`, { go: 'layer', arg: l.kind }))), '点一层看哈希与清单比对。')
     + card('指针', rows([row('active', esc(s.active || '—')), row('目录', `<span class="mono">${DSH}/base</span>`)]))
     + card('inbox', s.inbox.length ? rows(s.inbox.map((f) => row(f.name, `${fmtSize(f.size)} · ${esc(f.mtime || '—')}`))) : '<p class="hint">空：没有待装的层。</p>', '放进去的 tarball 与旁挂清单，下次自举（开机）时才会装。');

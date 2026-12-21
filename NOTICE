@@ -86,3 +86,36 @@ Source:     Unmodified npm packages, pinned by version and sha512 in tools/bake.
 Why:        The DSH payload layer ships no @deepseek-ai/dsh-client-store (a browser
             build provides it); the bridge runs DSH's web client packages under
             plain Node and needs the real store, which imports zustand and immer.
+
+tools payload layer — Ubuntu 24.04 .deb packages (GPL / LGPL / MIT / BSD / Apache-2.0 / PSF and others, per package)
+-----------------------------------------------------------------------------------------------------------------
+Files:      debs/*.deb, packages.json and install.sh inside the tools-<ver>.tar.gz payload layer
+            (built by tools/fetch-tools-debs.sh + tools/build-tools.py; not committed to this
+            repository). install.sh is this repository's own code (MIT).
+Source:     Unmodified .deb files from Ubuntu 24.04 (noble) arm64, pinned by version and sha256 in
+            packages.json inside the layer and cross-checked against the apt index at build time.
+            The layer built on 2026-12-21 (tools-1.0.0.tar.gz, 32,353,716 bytes, sha256
+            e6242f91eb733c3c7d75cbb44442058eaab72e56f03f37ab3f9f697b04599e40) holds 64 packages:
+            the eleven requested tools and 53 dependencies (57 new packages plus 7 upgrades of
+            packages the rootfs already has).
+            Requested packages, with the licenses named in each package's copyright file:
+              git             1:2.43.0-1ubuntu7.5             GPL-2 (parts: BSD-3-clause, Zlib, LGPL-2.1+, Expat, ISC, Apache-2.0, ...)
+              curl            8.5.0-2ubuntu10.17              curl (MIT-like) (parts: ISC, BSD-3-clause, GPL-2+/GPL-3+ build helpers)
+              openssh-client  1:9.6p1-3ubuntu13.20           OpenSSH (BSD-style) (parts: public-domain, BSD-3-clause, Expat, ...)
+              python3-pip     24.0+dfsg-1ubuntu1.3           Expat / Apache-2.0 / MPL-2 / LGPL-2.1+ / BSD / Python (parts)
+              python3-venv    3.12.3-0ubuntu2.1              metapackage; Python (PSF-style), same as python3.12
+              adb             1:34.0.4-1build3               Apache-2.0 (parts: Expat, BSD-3-clause, BSD-2-clause, public-domain, PSF, ...)
+              unzip           6.0-28ubuntu4.1                 Info-ZIP license (BSD-style)
+              zip             3.0-13ubuntu0.3                Info-ZIP license (BSD-style)
+              xz-utils        5.6.1+really5.4.5-1ubuntu0.4  public domain (parts: GPL-2+, LGPL-2.1+)
+              jq              1.7.1-3ubuntu0.24.04.3          MIT (parts: CC-BY-3.0, Expat, GPL-2.0+)
+              file            1:5.45-3build1                 BSD-2-Clause-alike (parts: public-domain, BSD-2-Clause-netbsd / -regents, MIT-old-style)
+            The dependency packages (perl, python3.12, libcurl4t64, libssh-4, libkrb5-3, ...) keep
+            their own licenses — GPL-1+/Artistic, PSF, curl, LGPL-2.1+, MIT, BSD-3-clause, ISC,
+            OpenSSL, Apache-2.0 and others. The copyright files of the packages that ship one are
+            at /usr/share/doc/<package>/copyright inside the container after installation.
+            Corresponding source: the Debian/Ubuntu source packages of the same versions
+            (https://launchpad.net/ubuntu/+source).
+Why:        The minimal chroot-distro rootfs has none of these tools. The layer installs them into
+            the rootfs when the container starts (the layer itself is mounted read-only at
+            /opt/dsh/tools); nothing is downloaded at that point.
