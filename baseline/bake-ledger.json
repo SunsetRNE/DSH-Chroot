@@ -27,6 +27,12 @@
       "baked": "0.3.0-rc.4",
       "date": "2026-12-20",
       "note": "抬到 npm next 通道的最新 RC（latest = next = 0.3.0-rc.4，2026-12-17 发布；ADR-022 只追 RC）。上游变化：rc.3 默认启用自动电脑操作（CUA）插件，并修掉聊天模式启用插件时多带非预期工具的问题；rc.4 让 Bash 工具可以省略 description。engines 与 0.3.0-rc.2 相同（node ^24.22.3 || >=26.13.1），node 层 26.15.0 与 NODE_FLOOR 26.13.1 不动；cordis ~4.2.0 → ~4.2.1、schemastery ~3.20.0 → ~3.20.1，@deepseek-ai/dsh-* 全部跟到 0.3.0-rc.4，依赖名集合与 rc.2 相同。floor 跟 baked。tarball 取自 registry.npmjs.org，sha1 与 dist.shasum、sha512 与 dist.integrity 对账（sha256 b4fb1d44…ace8382）。payload 四层与安装树基准（shrinkwrap / tree.sha256）由 tools/bake.sh 重烘后回写。"
+    },
+    {
+      "seq": 5,
+      "baked": "0.3.0-rc.5",
+      "date": "2026-12-27",
+      "note": "抬到 npm next 通道的最新 RC（latest = next = 0.3.0-rc.5，2026-12-23 发布；ADR-022 只追 RC）。上游变化：rc.5 优化 pwsh 工具的参数兼容性（执行时可省略 description），并优化前台命令超时转入后台时的状态显示。engines 与 0.3.0-rc.4 相同（node ^24.22.3 || >=26.13.1），node 层 26.15.0 与 NODE_FLOOR 26.13.1 不动；上游 packageManager 仍是 pnpm@11.28.5；根包与 rc.4 只差 package.json（@deepseek-ai/dsh-* 全部跟到 0.3.0-rc.5，根包声明的第三方依赖名与版本不变），安装树里 664 个依赖的包名集合不变、传递依赖有升级（pi-ai / pi-schema / pi-telemetry 1.10.0 → 1.12.0、lru-cache 11.6.3 → 11.6.8、minisearch 7.2.0 → 7.3.0 等）。floor 跟 baked。tarball 取自 registry.npmjs.org，sha1 与 dist.shasum、sha512 与 dist.integrity 对账（sha256 ddae093c…b247d7）。payload 四层与安装树基准（shrinkwrap / tree.sha256）由 tools/bake.sh 重烘后回写：48,568 项、aggregate f76728d7…，node / ssh / bridge 三层与上一版逐字节相同。"
     }
   ]
 }

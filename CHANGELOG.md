@@ -2,6 +2,14 @@
 
 版本号与 `module.prop` 的 `version` 一致（[规范](docs/versioning.md)）。`update.json` 的 `changelog` 指向本文件。
 
+## v1.6.0.5（未发布）
+
+- **基线抬到 DSH 0.3.0-rc.5（台账 `seq=5`）** —— DSH 0.3.0-rc.4 → 0.3.0-rc.5（npm `next` 通道，2026-12-23 发布），floor 跟 baked。`engines` 与 rc.4 相同（`node ^24.22.3 || >=26.13.1`），所以 Node 仍 26.15.0、`NODE_FLOOR` 仍 26.13.1。上游变化：rc.5 优化 pwsh 工具的参数兼容性（执行时可省略 `description`），并优化前台命令超时转入后台时的状态显示。根包与 rc.4 只差 `package.json`（`@deepseek-ai/dsh-*` 全部跟到 rc.5）；安装树里 664 个依赖的包名集合不变，传递依赖有升级（`pi-ai` / `pi-schema` / `pi-telemetry` 1.10.0 → 1.12.0、`lru-cache` 11.6.3 → 11.6.8、`minisearch` 7.2.0 → 7.3.0 等）；上游 `packageManager` 仍是 `pnpm@11.28.5`。见 [docs/baseline.md §6](docs/baseline.md)。
+- **payload 四层重烘（`tools/bake.sh`，arm64 烘焙机，2026-12-27）** —— 两次独立安装的树哈希相同（48,568 项，aggregate `f76728d7…`）。`dsh-0.3.0-rc.5.tar.gz` 225,798,336 字节 · sha256 `6086b262…`；node（`a82dfb83…`）/ ssh 1.0.0（`3fce2ae0…`）/ bridge 1.0.1（`2d953e20…`）三层与上一版逐字节相同，设备上已装的不用换。烘焙机宿主路径冒烟：`dsh --version` = 0.3.0-rc.5、node-pty 起 PTY、sdk 握手 1527 ms。安装树基准（`npm-shrinkwrap.json` / `tree.sha256` / `SOURCE.json`）与 `manifest.layers` 已回写真值。见 [docs/payload.md §4](docs/payload.md)。
+- **桥接层的 `dsh-client-store` 钉在 0.3.0-rc.2 不动** —— 与 0.3.0-rc.5 的包逐文件相同（只差 `package.json` 的版本号与 cordis 的 peer 范围 `~4.2.0 → ~4.2.1`），所以桥接层不重打；桥接 import 的 DSH 内部模块在 rc.5 的树里都还在（静态核对），真机端到端待复验。
+- **门禁** —— 整套 26 步全绿：版本闸门 98 条向量 × 4 个实现、`test-versioning` 36/36、`vendor-check`、`build-module --selftest` 69/69、dash + mksh 双端的 `test-service` 245 条 / `test-diag` 31 条 / `test-dsh-ctl` 11 条 / `verify-gate-device` 98/98 / `test-sdk-protocol` 22 条、`test-json` 605 条、`test-webui` 56 条、payload 构建器自测（五层）、tools 层安装脚本单测（dash + mksh 各 15 条）、tools 层构建器自测、取包脚本自测、桥接单元测试 32 条。
+- **真机复验待做** —— 刷入 1.6.0.5 后，设备上现有的 rc.4 层会被版本闸门拒绝（`below-floor`），要投递新的 dsh 层（`dsh-0.3.0-rc.5.tar.gz` + `dsh.json`）再 `dsh-ctl bootstrap --offline`；node / ssh / bridge 三层与上一版逐字节相同，不用换。
+
 ## v1.6.0.4（未发布）
 
 - **基础工具层 `tools`（可选的第五层 payload）** —— 用户 2026-12-21 定：容器里缺 `git` / `curl` / `ssh` / `pip` / `adb` 这些干活的工具（`git` 缺失还会让 DSH 的插件管理器装不了 GitHub 插件），模块内置一层 Ubuntu 24.04 arm64 的 .deb 装进 rootfs。层里是 `debs/*.deb`（十一个工具 + 依赖闭包，共 64 个包，32.4 MB）、`packages.json`（每个包的版本 / 架构 / sha256 / 大小）与 `install.sh`；inbox 里放 `tools-<ver>.tar.gz` + `tools.json` 再 `dsh-ctl bootstrap` 才会装，没放就什么都不变。见 [ADR-035](docs/decisions.md)。
